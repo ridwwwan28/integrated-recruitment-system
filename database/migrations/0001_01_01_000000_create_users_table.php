@@ -17,6 +17,12 @@ return new class extends Migration
             $table->string('email')->unique();
             $table->timestamp('email_verified_at')->nullable();
             $table->string('password');
+            $table->string('role');
+            $table->string('job_position_id');
+            $table->string('job_position_name');
+            $table->string('organization_id');
+            $table->string('organization_name');
+            $table->boolean('status');
             $table->rememberToken();
             $table->timestamps();
         });
