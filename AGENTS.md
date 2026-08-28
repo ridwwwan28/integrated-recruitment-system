@@ -77,6 +77,13 @@ Before relying on a package's API, confirm its installed version:
 
 - Laravel can be deployed using [Laravel Cloud](https://cloud.laravel.com/), which is the fastest way to deploy and scale production Laravel applications.
 
+=== tests rules ===
+
+# Test Enforcement
+
+- Every change must be programmatically tested. Write a new test or update an existing test, then run the affected tests to make sure they pass.
+- Run the minimum number of tests needed to ensure code quality and speed. Use `php artisan test --compact` with a specific filename or filter.
+
 === laravel/core rules ===
 
 # Do Things the Laravel Way
@@ -124,3 +131,97 @@ Before relying on a package's API, confirm its installed version:
 - Do NOT delete tests without approval.
 
 </laravel-boost-guidelines>
+
+---
+
+## Project Overview
+
+Integrated Recruitment System for Danpac. Laravel 13 + Filament v5 admin panel, SQLite database, Tailwind CSS v4, PHP 8.3.
+
+## Tech Stack (verified)
+
+| Layer | Version | Notes |
+|-------|---------|-------|
+| PHP | 8.3+ | |
+| Laravel | 13.x | |
+| Filament | 5.x | Admin panel at `/admin` |
+| Tailwind CSS | 4.x | Uses `@tailwindcss/vite` plugin, not PostCSS |
+| Vite | 8.x | `laravel-vite-plugin` v3.1+ |
+| Pest | 4.x | Feature and unit test suites |
+| Pint | 1.27 | Code formatter |
+
+## Key Documentation Files
+
+- `docs/PRD.md`: Product Requirement Document for recruitment system & automated CV scoring.
+- `docs/TECH_SPEC.md`: Technical Architecture & Database Schema mapping for CV scoring & API ingestion.
+
+## Commands
+
+```bash
+# Dev server (runs Vite only)
+npm run dev
+
+# Build frontend assets
+npm run build
+
+# Run tests
+php artisan test --compact
+php artisan test --compact --filter=testName
+
+# Format PHP after edits (REQUIRED)
+vendor/bin/pint --dirty --format agent
+
+# Create new model with factory, migration, seeder
+php artisan make:model ModelName -mfs --no-interaction
+
+# Create Pest test
+php artisan make:test --pest SomeFeatureTest --no-interaction
+
+# Sync users from Mekari Talenta API
+php artisan app:fetch-user-talenta
+```
+
+## Repo-Specific Conventions
+
+### Model Attributes (PHP 8 style)
+Models use **PHP 8 attributes** for fillable/hidden properties — not `$fillable` / `$hidden` arrays:
+```php
+#[Fillable(['name', 'email'])]
+#[Hidden(['password', 'remember_token'])]
+```
+
+### Model Naming
+Models are **plural** (e.g., `Candidates`, `Departments`, `JobVacancies`, `JobCriterias`, `Applications`, `ApplicationScores`, `ApplicationScoreDetails`, `ApplicationHistories`, `Skills`, `CandidateSkills`). This deviates from Laravel's default singular convention.
+
+### Database
+- Default & test connection: **SQLite** (`DB_CONNECTION=sqlite`)
+- All custom FKs use `onDelete('cascade')`
+- `RefreshDatabase` is **commented out** in `tests/Pest.php` — tests run against a persistent SQLite DB
+
+### Database Schema for Recruitment & Scoring Engine
+- Lowongan & Kriteria: `job_vacancies`, `job_criterias`
+- Master Skills & Candidate Skills: `skills`, `candidate_skills`
+- Lamaran & Scoring: `applications`, `application_scores`, `application_score_details`, `application_histories`
+
+### Frontend
+- Tailwind v4 with `@tailwindcss/vite` plugin (NOT PostCSS-based)
+- Font: **Instrument Sans** via Bunny Fonts (configured in `vite.config.js`)
+- No JS framework (no Vue, React, Livewire)
+- JS entry point: `resources/js/app.js`
+
+### Filament Admin Panel
+- Panel path: `/admin`
+- Brand logo: `public/img/danpac_logo.png`
+- Primary color: Blue, Font: Poppins
+
+### External Integration
+- `ApiRequestController` fetches employee data from **Mekari Talenta API** using HMAC-SHA256 auth
+- Artisan command `app:fetch-user-talenta` triggers the sync
+
+### Testing
+- Pest v4 syntax with `test()` closures and `expect()` assertions
+- Run tests with: `php artisan test --compact`
+
+### Code Style
+- 4-space indent, LF line endings (`.editorconfig`)
+- PHP files must be formatted with Pint after any modification: `vendor/bin/pint --dirty --format agent`
