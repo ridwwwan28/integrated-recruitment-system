@@ -25,8 +25,13 @@ class ParseAndScoreCvJob implements ShouldQueue
             return;
         }
 
-        // 1. Extract skills from CV / candidate text
-        $parser->parseAndExtractSkills($application, $this->rawCvText);
+        // 1. Extract all candidate data (personal info, educations, experiences, skills)
+        if ($application->candidate) {
+            $parsedData = $parser->parseAllCandidateData($application->candidate, $this->rawCvText);
+            $parser->saveParsedDataToCandidate($application->candidate, $parsedData);
+        } else {
+            $parser->parseAndExtractSkills($application, $this->rawCvText);
+        }
 
         // 2. Evaluate and store scores
         $scoring->evaluateAndScore($application);

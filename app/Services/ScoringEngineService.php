@@ -17,9 +17,37 @@ class ScoringEngineService
         $candidate = $application->candidate;
         $criterias = JobCriterias::where('job_vacancy_id', $application->job_vacant_id)->get();
 
-        $candidateSkills = $candidate
-            ? $candidate->skills()->with('skill')->get()->pluck('skill.name')->filter()->toArray()
-            : [];
+        $candidateKeywords = [];
+
+        if ($candidate) {
+            $skills = $candidate->skills()->with('skill')->get()->pluck('skill.name')->filter()->toArray();
+            $candidateKeywords = array_merge($candidateKeywords, $skills);
+
+            $educations = $candidate->educations()->get();
+            foreach ($educations as $edu) {
+                if ($edu->degree) {
+                    $candidateKeywords[] = $edu->degree;
+                }
+                if ($edu->major) {
+                    $candidateKeywords[] = $edu->major;
+                }
+                if ($edu->institution) {
+                    $candidateKeywords[] = $edu->institution;
+                }
+            }
+
+            $experiences = $candidate->experiences()->get();
+            foreach ($experiences as $exp) {
+                if ($exp->company) {
+                    $candidateKeywords[] = $exp->company;
+                }
+                if ($exp->position) {
+                    $candidateKeywords[] = $exp->position;
+                }
+            }
+        }
+
+        $candidateKeywords = array_filter(array_unique($candidateKeywords));
 
         $totalScores = 0;
         $maxScores = 0;
@@ -33,16 +61,19 @@ class ScoringEngineService
             $criteriaText = strtolower($criteria->criteria);
             $isMatched = false;
 
-            // Check if criteria matches any of the candidate's skills
-            foreach ($candidateSkills as $skillName) {
-                if (str_contains($criteriaText, strtolower($skillName))) {
+            foreach ($candidateKeywords as $keyword) {
+                $keywordLower = strtolower(trim($keyword));
+                if ($keywordLower === '') {
+                    continue;
+                }
+
+                if (str_contains($criteriaText, $keywordLower) || str_contains($keywordLower, $criteriaText)) {
                     $isMatched = true;
                     break;
                 }
             }
 
-            // Fallback: If no candidate skills assigned or generic criteria, grant score if not strictly failing
-            if (! $isMatched && empty($candidateSkills) && ! $criteria->required) {
+            if (! $isMatched && empty($candidateKeywords) && ! $criteria->required) {
                 $scoreObtained = (int) round($maxScore * 0.5);
             } elseif ($isMatched) {
                 $scoreObtained = $maxScore;

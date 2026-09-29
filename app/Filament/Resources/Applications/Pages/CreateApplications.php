@@ -7,6 +7,7 @@ use App\Jobs\ParseAndScoreCvJob;
 use App\Models\CandidateDocuments;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\CreateRecord;
+use Illuminate\Support\Facades\Storage;
 
 class CreateApplications extends CreateRecord
 {
@@ -17,7 +18,17 @@ class CreateApplications extends CreateRecord
     protected function mutateFormDataBeforeCreate(array $data): array
     {
         if (isset($data['cv_file'])) {
-            $this->cvFilePath = $data['cv_file'];
+            $cvFilePath = is_array($data['cv_file']) ? array_values($data['cv_file'])[0] ?? null : $data['cv_file'];
+
+            if ($cvFilePath && str_starts_with($cvFilePath, 'livewire-tmp/')) {
+                $newPath = 'cvs/'.basename($cvFilePath);
+                if (Storage::disk('local')->exists($cvFilePath)) {
+                    Storage::disk('local')->move($cvFilePath, $newPath);
+                }
+                $cvFilePath = $newPath;
+            }
+
+            $this->cvFilePath = $cvFilePath;
             unset($data['cv_file']);
         }
 

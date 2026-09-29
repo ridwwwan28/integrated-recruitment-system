@@ -17,6 +17,7 @@ use Filament\Schemas\Schema;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Model;
 
 class CriteriasRelationManager extends RelationManager
 {
@@ -30,7 +31,20 @@ class CriteriasRelationManager extends RelationManager
                     ->required(),
                 TextInput::make('point')
                     ->required()
-                    ->numeric(),
+                    ->numeric()
+                    ->maxValue(function (?Model $record) {
+                        $currentTotal = $this->getOwnerRecord()->criterias()->sum('point');
+                        $currentPoint = $record ? $record->point : 0;
+
+                        return 100 - $currentTotal + $currentPoint;
+                    })
+                    ->hint(function (?Model $record) {
+                        $currentTotal = $this->getOwnerRecord()->criterias()->sum('point');
+                        $currentPoint = $record ? $record->point : 0;
+                        $remaining = 100 - $currentTotal + $currentPoint;
+
+                        return "Maksimal yang bisa diisi: {$remaining}";
+                    }),
                 Toggle::make('required')
                     ->required(),
             ]);
@@ -40,6 +54,12 @@ class CriteriasRelationManager extends RelationManager
     {
         return $table
             ->recordTitleAttribute('criteria')
+            ->description(function () {
+                $totalPoints = $this->getOwnerRecord()->criterias()->sum('point');
+                $remaining = max(0, 100 - $totalPoints);
+
+                return "Sisa bobot poin yang bisa ditambahkan: {$remaining} dari maksimal 100 poin.";
+            })
             ->columns([
                 TextColumn::make('criteria')
                     ->searchable(),

@@ -1,0 +1,36 @@
+@import "../../../../vendor/filament/filament/resources/css/theme.css";
+
+@source '../../../../app/Filament/**/*';
+@source '../../../../resources/views/filament/**/*';
+
+.fi-sidebar {
+    @apply bg-blue-950;
+}
+
+/* Warna default teks dan icon */
+.fi-sidebar-item-label,
+.fi-sidebar-item-icon {
+    @apply text-white/30!;
+}
+
+/* Status Hover: Background biru sedikit lebih terang dan teks putih penuh */
+.fi-sidebar-item-btn:hover {
+    @apply bg-blue-900!;
+}
+.fi-sidebar-item-btn:hover .fi-sidebar-item-label,
+.fi-sidebar-item-btn:hover .fi-sidebar-item-icon {
+    @apply text-white!;
+}
+
+/* Status Active: Background biru menonjol dan teks tebal putih */
+.fi-active > .fi-sidebar-item-btn {
+    @apply bg-blue-800!;
+}
+.fi-active .fi-sidebar-item-label,
+.fi-active .fi-sidebar-item-icon {
+    @apply text-white! font-semibold!;
+}
+
+.fi-main {
+    @apply bg-blue-50;
+}

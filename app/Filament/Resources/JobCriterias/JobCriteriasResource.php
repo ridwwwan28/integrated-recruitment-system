@@ -18,6 +18,8 @@ class JobCriteriasResource extends Resource
 {
     protected static ?string $model = JobCriterias::class;
 
+    protected static bool $shouldRegisterNavigation = false;
+
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedRectangleStack;
 
     public static function form(Schema $schema): Schema

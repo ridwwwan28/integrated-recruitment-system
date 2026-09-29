@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Applications\Tables;
 
+use App\Services\ScoringEngineService;
 use Filament\Actions\Action;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteBulkAction;
@@ -99,6 +100,22 @@ class ApplicationsTable
                             ->danger()
                             ->send();
                     }),
+
+                Action::make('recalculate_score')
+                    ->label('Hitung Ulang Skor')
+                    ->icon(Heroicon::OutlinedCalculator)
+                    ->color('info')
+                    ->action(function ($record): void {
+                        $scoring = app(ScoringEngineService::class);
+                        $score = $scoring->evaluateAndScore($record);
+
+                        Notification::make()
+                            ->title('Skor Berhasil Dihitung Ulang')
+                            ->body("Skor kesesuaian lamaran {$record->candidate?->name}: {$score->percentage}%")
+                            ->success()
+                            ->send();
+                    }),
+
                 EditAction::make(),
             ])
             ->toolbarActions([

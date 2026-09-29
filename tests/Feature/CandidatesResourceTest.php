@@ -1,7 +1,12 @@
 <?php
 
+use App\Models\Applications;
 use App\Models\CandidateDocuments;
 use App\Models\Candidates;
+use App\Models\JobCriterias;
+use App\Models\JobVacancies;
+use App\Models\Skills;
+use App\Services\ScoringEngineService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -35,4 +40,52 @@ test('candidates can be created and cv document recorded', function () {
     expect($document->exists)->toBeTrue();
     expect($document->candidate_id)->toBe($candidate->id);
     expect(Storage::disk('local')->exists($path))->toBeTrue();
+});
+
+test('candidate qualifications can be updated and syncs with application scores', function () {
+    $candidate = Candidates::factory()->create();
+    $vacancy = JobVacancies::factory()->create();
+    $criteria = JobCriterias::factory()->create([
+        'job_vacancy_id' => $vacancy->id,
+        'criteria' => 'Menguasai Python',
+        'point' => 100,
+        'required' => true,
+    ]);
+
+    $application = Applications::factory()->create([
+        'candidate_id' => $candidate->id,
+        'job_vacant_id' => $vacancy->id,
+    ]);
+
+    $scoringEngine = new ScoringEngineService;
+    $initialScore = $scoringEngine->evaluateAndScore($application);
+    expect($initialScore->percentage)->toBe(0.0);
+
+    // HR adds education, experience, and skill manually
+    $candidate->educations()->create([
+        'degree' => 'S1',
+        'major' => 'Informatika',
+        'institution' => 'ITB',
+    ]);
+
+    $candidate->experiences()->create([
+        'company' => 'PT Danpac Pharma',
+        'position' => 'Python Developer',
+        'start_date' => '2022-01',
+        'end_date' => '2024-01',
+    ]);
+
+    $skillPython = Skills::factory()->create(['name' => 'Python']);
+    $candidate->skills()->create([
+        'skill_id' => $skillPython->id,
+        'year_experience' => 3,
+    ]);
+
+    expect($candidate->educations()->count())->toBe(1);
+    expect($candidate->experiences()->count())->toBe(1);
+    expect($candidate->skills()->count())->toBe(1);
+
+    // Application score automatically updated via observer
+    $application->load('score');
+    expect($application->score->percentage)->toBe(100.0);
 });

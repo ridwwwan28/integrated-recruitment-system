@@ -12,6 +12,13 @@ class CandidateSkills extends Model
 {
     use HasFactory;
 
+    /**
+     * The relationships that should be touched on save.
+     *
+     * @var array<int, string>
+     */
+    protected $touches = ['candidate'];
+
     public function candidate(): BelongsTo
     {
         return $this->belongsTo(Candidates::class, 'candidate_id');
