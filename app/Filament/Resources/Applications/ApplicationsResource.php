@@ -5,6 +5,7 @@ namespace App\Filament\Resources\Applications;
 use App\Filament\Resources\Applications\Pages\CreateApplications;
 use App\Filament\Resources\Applications\Pages\EditApplications;
 use App\Filament\Resources\Applications\Pages\ListApplications;
+use App\Filament\Resources\Applications\Pages\ViewApplications;
 use App\Filament\Resources\Applications\Schemas\ApplicationsForm;
 use App\Filament\Resources\Applications\Tables\ApplicationsTable;
 use App\Models\Applications;
@@ -42,6 +43,7 @@ class ApplicationsResource extends Resource
         return [
             'index' => ListApplications::route('/'),
             'create' => CreateApplications::route('/create'),
+            'view' => ViewApplications::route('/{record}'),
             'edit' => EditApplications::route('/{record}/edit'),
         ];
     }

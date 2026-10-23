@@ -51,7 +51,7 @@ class ApiRequestController extends Controller
             $employees = $json['data']['employees'] ?? [];
 
             foreach ($employees as $emp) {
-                if ($emp['employment']['organization_id'] == 161167 || $emp['employment']['organization_id'] == 161169 || $emp['user_id'] == 1355589) {   // divisi HR dan IT
+                if ($emp['employment']['organization_id'] == 161167 || $emp['employment']['organization_id'] == 161169 || $emp['user_id'] == 1355589 || $emp['user_id'] == 3297742) {   // divisi HR dan IT
 
                     $userId = $emp['user_id'];
                     $orgId = $emp['employment']['organization_id'];

@@ -140,8 +140,12 @@ class CandidatesTable
                         $cvDoc = $record->documents->whereIn('type', ['cv', 'CV'])->first()
                             ?? $record->documents->first();
 
-                        if ($cvDoc && $cvDoc->file_path && Storage::disk('local')->exists($cvDoc->file_path)) {
-                            return Storage::disk('local')->download($cvDoc->file_path, $cvDoc->filename ?? 'CV.pdf');
+                        if ($cvDoc && $cvDoc->file_path) {
+                            $disk = Storage::disk('local')->exists($cvDoc->file_path) ? 'local' : (Storage::disk('public')->exists($cvDoc->file_path) ? 'public' : null);
+
+                            if ($disk) {
+                                return Storage::disk($disk)->download($cvDoc->file_path, $cvDoc->filename ?? 'CV.pdf');
+                            }
                         }
 
                         Notification::make()

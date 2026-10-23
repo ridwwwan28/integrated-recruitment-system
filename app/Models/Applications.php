@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
-#[Fillable(['candidate_id', 'job_vacant_id', 'status'])]
+#[Fillable(['candidate_id', 'job_vacant_id', 'status', 'source'])]
 class Applications extends Model
 {
     use HasFactory;

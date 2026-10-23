@@ -12,6 +12,7 @@ use App\Models\Skills;
 use App\Services\CvParserService;
 use App\Services\ScoringEngineService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 
 uses(RefreshDatabase::class);
@@ -262,6 +263,7 @@ TEXT;
     expect($parsedData['experiences'])->not->toBeEmpty();
 
     $startDates = array_column($parsedData['experiences'], 'start_date');
+    Log::info('TEST_OUTPUT', $parsedData['experiences']);
     $hasIndonesianDate = collect($startDates)->contains(fn ($d) => str_contains($d, 'Januari') || str_contains($d, 'Maret'));
     expect($hasIndonesianDate)->toBeTrue();
 });

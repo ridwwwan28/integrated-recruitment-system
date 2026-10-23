@@ -7,6 +7,7 @@ use Filament\Actions\Action;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
+use Filament\Actions\ViewAction;
 use Filament\Notifications\Notification;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
@@ -57,6 +58,12 @@ class ApplicationsTable
                     })
                     ->sortable(),
 
+                TextColumn::make('source')
+                    ->label('Sumber')
+                    ->badge()
+                    ->color('gray')
+                    ->sortable(),
+
                 TextColumn::make('created_at')
                     ->label('Tanggal Melamar')
                     ->dateTime('d M Y, H:i')
@@ -79,7 +86,7 @@ class ApplicationsTable
                         'rejected' => 'Rejected',
                     ]),
             ])
-            ->recordActions([
+            ->actions([
                 Action::make('download_cv')
                     ->label('Unduh CV')
                     ->icon(Heroicon::OutlinedArrowDownTray)
@@ -116,6 +123,7 @@ class ApplicationsTable
                             ->send();
                     }),
 
+                ViewAction::make(),
                 EditAction::make(),
             ])
             ->toolbarActions([

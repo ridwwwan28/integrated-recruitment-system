@@ -892,17 +892,19 @@ PROMPT;
      */
     public function extractTextFromDocument(CandidateDocuments $document): string
     {
-        if (! Storage::disk('local')->exists($document->file_path)) {
+        $disk = Storage::disk('local')->exists($document->file_path) ? 'local' : (Storage::disk('public')->exists($document->file_path) ? 'public' : null);
+
+        if (! $disk) {
             return '';
         }
 
         $extension = strtolower(pathinfo($document->filename ?? $document->file_path, PATHINFO_EXTENSION));
-        $absolutePath = Storage::disk('local')->path($document->file_path);
+        $absolutePath = Storage::disk($disk)->path($document->file_path);
 
         return match ($extension) {
             'pdf' => $this->extractFromPdf($absolutePath),
             'docx', 'doc' => $this->extractFromWord($absolutePath),
-            default => Storage::disk('local')->get($document->file_path) ?? '',
+            default => Storage::disk($disk)->get($document->file_path) ?? '',
         };
     }
 
