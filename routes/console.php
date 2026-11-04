@@ -3,6 +3,17 @@
 use App\Models\User;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Schedule;
+
+Schedule::command('app:fetch-imap-applications')
+    ->everyMinute()
+    ->withoutOverlapping()
+    ->runInBackground();
+
+Schedule::command('app:fetch-user-talenta')
+    ->everyThirtyMinutes()
+    ->withoutOverlapping();
+
 
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
@@ -20,4 +31,4 @@ Artisan::command('app:generate-token {email?}', function (?string $email = null)
     $token = $user->createToken('zapier-api-token')->plainTextToken;
     $this->info("Token API berhasil dibuat untuk: {$user->email}");
     $this->line("Bearer {$token}");
-})->purpose('Generate personal access token untuk Zapier / integrasi API');
+})->purpose('Generate personal access token untuk integrasi API');

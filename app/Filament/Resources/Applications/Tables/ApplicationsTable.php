@@ -30,6 +30,7 @@ class ApplicationsTable
 
                 TextColumn::make('vacancy.title')
                     ->label('Lowongan Pekerjaan')
+                    ->placeholder('Tidak Sesuai (0)')
                     ->searchable()
                     ->sortable(),
 

@@ -49,8 +49,6 @@ class CandidatesForm
                                         TextInput::make('age')
                                             ->label('Usia (Tahun)')
                                             ->numeric()
-                                            ->minValue(17)
-                                            ->required()
                                             ->maxValue(99),
 
                                         TextInput::make('location')

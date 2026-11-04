@@ -54,7 +54,11 @@ class EditCandidates extends EditRecord
                     $cvDoc = $candidate->documents()->whereIn('type', ['cv', 'CV'])->first()
                         ?? $candidate->documents()->first();
 
-                    if (! $cvDoc || ! $cvDoc->file_path || ! Storage::disk('local')->exists($cvDoc->file_path)) {
+                    $disk = ($cvDoc && $cvDoc->file_path)
+                        ? (Storage::disk('local')->exists($cvDoc->file_path) ? 'local' : (Storage::disk('public')->exists($cvDoc->file_path) ? 'public' : null))
+                        : null;
+
+                    if (! $disk) {
                         Notification::make()
                             ->title('Berkas CV tidak ditemukan')
                             ->body('Silakan upload berkas CV terlebih dahulu lalu coba kembali.')
@@ -66,8 +70,18 @@ class EditCandidates extends EditRecord
                         return;
                     }
 
-                    $parser = app(CvParserService::class);
-                    $this->pendingParsedData = $parser->parseAllCandidateData($candidate);
+                    try {
+                        $parser = app(CvParserService::class);
+                        $this->pendingParsedData = $parser->parseAllCandidateData($candidate);
+                    } catch (\Throwable $e) {
+                        Notification::make()
+                            ->title('Gagal mengekstrak CV')
+                            ->body($e->getMessage())
+                            ->danger()
+                            ->send();
+
+                        $this->halt();
+                    }
                 })
                 ->modalContent(function () {
                     $data = $this->pendingParsedData;

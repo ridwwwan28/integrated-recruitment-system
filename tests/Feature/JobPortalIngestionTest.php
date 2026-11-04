@@ -6,6 +6,7 @@ use App\Models\Candidates;
 use App\Models\JobVacancies;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 
@@ -110,4 +111,87 @@ test('ingest application API unpacks zip archive and extracts pdf only when mult
     expect($doc)->not->toBeNull();
     expect($doc->filename)->toBe('Daniella_CV.pdf');
     expect($doc->file_path)->toEndWith('.pdf');
+});
+
+test('ingest application API matches job_title to existing vacancy dynamically', function () {
+    $user = User::factory()->create();
+    $vacancy = JobVacancies::factory()->create([
+        'title' => 'Ecommerce Specialist',
+    ]);
+
+    $response = $this->actingAs($user, 'sanctum')
+        ->postJson('/api/v1/applications/ingest', [
+            'job_title' => 'E-Commerce Specialist',
+            'candidate_name' => 'Fulan bin Fulan',
+            'candidate_email' => 'fulan.dynamic@example.com',
+        ]);
+
+    $response->assertStatus(201);
+
+    $candidate = Candidates::where('email', 'fulan.dynamic@example.com')->first();
+    expect($candidate)->not->toBeNull();
+
+    $application = Applications::where('candidate_id', $candidate->id)->first();
+    expect($application)->not->toBeNull();
+    expect($application->job_vacant_id)->toBe($vacancy->id);
+});
+
+test('ingest application API sets job_vacant_id to null when job_title is not found in database', function () {
+    $user = User::factory()->create();
+
+    $response = $this->actingAs($user, 'sanctum')
+        ->postJson('/api/v1/applications/ingest', [
+            'job_title' => 'Posisi Tidak Dikenal 12345',
+            'candidate_name' => 'Unmatched Candidate',
+            'candidate_email' => 'unmatched@example.com',
+        ]);
+
+    $response->assertStatus(201);
+
+    $candidate = Candidates::where('email', 'unmatched@example.com')->first();
+    expect($candidate)->not->toBeNull();
+
+    $application = Applications::where('candidate_id', $candidate->id)->first();
+    expect($application)->not->toBeNull();
+    expect($application->job_vacant_id)->toBeNull();
+});
+
+test('ingest application API accepts attachment parameter as uploaded file and strips SEEK suffix', function () {
+    Storage::fake('public');
+    Storage::fake('local');
+
+    $user = User::factory()->create();
+    $vacancy = JobVacancies::factory()->create();
+    $file = UploadedFile::fake()->create('resume.pdf', 200, 'application/pdf');
+
+    $response = $this->actingAs($user, 'sanctum')
+        ->post('/api/v1/applications/ingest', [
+            'candidate_name' => 'Ali Masri melalui SEEK',
+            'candidate_email' => 'alimasri.real@gmail.com',
+            'job_vacancy_id' => $vacancy->id,
+            'attachment' => $file,
+        ]);
+
+    $response->assertStatus(201);
+    $candidate = Candidates::where('email', 'alimasri.real@gmail.com')->first();
+    expect($candidate)->not->toBeNull();
+    expect($candidate->name)->toBe('Ali Masri');
+
+    $doc = CandidateDocuments::where('candidate_id', $candidate->id)->first();
+    expect($doc)->not->toBeNull();
+    expect($doc->filename)->toEndWith('.pdf');
+});
+
+test('ingest application API rejects bot email noreply@employer.seek.com with clear message', function () {
+    $user = User::factory()->create();
+
+    $response = $this->actingAs($user, 'sanctum')
+        ->postJson('/api/v1/applications/ingest', [
+            'candidate_name' => 'Ali Masri',
+            'candidate_email' => 'noreply@employer.seek.com',
+            'job_title' => 'Ecommerce Specialist',
+        ]);
+
+    $response->assertStatus(422);
+    $response->assertJsonValidationErrors(['candidate_email']);
 });

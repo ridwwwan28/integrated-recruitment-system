@@ -30,7 +30,8 @@ class ViewApplications extends ViewRecord
                         TextEntry::make('candidate.phone')
                             ->label('Telepon'),
                         TextEntry::make('vacancy.title')
-                            ->label('Lowongan'),
+                            ->label('Lowongan')
+                            ->placeholder('Tidak Sesuai (0)'),
                         TextEntry::make('status')
                             ->label('Status')
                             ->badge()

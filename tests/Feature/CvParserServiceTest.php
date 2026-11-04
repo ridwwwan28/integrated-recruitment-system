@@ -12,6 +12,7 @@ use App\Models\Skills;
 use App\Services\CvParserService;
 use App\Services\ScoringEngineService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 
@@ -46,7 +47,7 @@ Laravel (2 tahun)
 TEXT;
 
     $parser = new CvParserService;
-    $parsedData = $parser->parseAllCandidateData($candidate, $sampleCvText);
+    $parsedData = $parser->parseAllCandidateData($candidate, $sampleCvText, true);
 
     // Verify personal info
     expect($parsedData['personal_info']['name'])->toBe('Budi Santoso');
@@ -421,4 +422,359 @@ test('Skills::firstOrCreate with unique index prevents duplicate skill names', f
 
     expect($skill1->id)->toBe($skill2->id);
     expect(Skills::where('name', 'ReactJS')->count())->toBe(1);
+});
+
+test('CvParserService correctly parses candidate with unicode en-dash, international degrees, and non-PT companies', function () {
+    $candidate = Candidates::factory()->create([
+        'name' => 'Tsabitah Alifa Hamdani',
+        'email' => 'tsabitah.test@example.com',
+    ]);
+
+    $sampleCvText = <<<'TEXT'
+Tsabitah Alifa Hamdani
+Depok, West Java | 082161043237 | tsabitah.test@example.com
+SUMMARY
+Bachelor’s degree in English Literature from Universitas Islam Negeri Sunan Gunung Djati Bandung.
+Experienced in administrative and customer service roles, to address customer needs and enhance overall satisfaction.
+
+EXPERIENCE
+Global Excel Management
+Claim Analyst (July 2024 – October 2026)
+Contract
+ Processed and analyse international medical and travel insurance claims.
+
+Checkout and Proxy Warehouse Services (@ljhproxy on X/Twitter, @shirowuji on
+Shopee)
+E-commerce Business Owner (December 2020 – December 2025)
+Fulltime
+ Identified and promoted relevant products to prospective and existing customers.
+
+HelloCation Korea
+Customer Service Staff (Feb 2024 – May 2024)
+Internship
+ Responded promptly and professionally to customer inquiries via WhatsApp.
+
+EDUCATION
+Universitas Islam Negeri Sunan Gunung Djati Bandung (2018 - 2023)
+Bachelor of Humanities / English Literature – GPA 3.4
+TEXT;
+
+    $parser = new CvParserService;
+    $parsedData = $parser->parseAllCandidateData($candidate, $sampleCvText, true);
+
+    // 1. Personal Info
+    expect($parsedData['personal_info']['location'])->toBe('Depok, West Java');
+    expect($parsedData['personal_info']['phone'])->toBe('082161043237');
+
+    // 2. Educations
+    expect($parsedData['educations'])->not->toBeEmpty();
+    $edu = $parsedData['educations'][0];
+    expect($edu['degree'])->toBe('S1');
+    expect($edu['major'])->toBe('English Literature');
+    expect($edu['institution'])->toContain('Universitas Islam Negeri Sunan Gunung Djati');
+
+    // 3. Experiences
+    expect($parsedData['experiences'])->toHaveCount(3);
+    $companies = array_column($parsedData['experiences'], 'company');
+    expect($companies)->toContain('Global Excel Management')
+        ->toContain('Checkout And Proxy Warehouse Services')
+        ->toContain('Hellocation Korea');
+
+    $positions = array_column($parsedData['experiences'], 'position');
+    expect($positions)->toContain('Claim Analyst')
+        ->toContain('E-commerce Business Owner')
+        ->toContain('Customer Service Staff');
+});
+
+test('ReparseCvCommand correctly re-parses candidate and calculates score', function () {
+    $candidate = Candidates::factory()->create([
+        'name' => 'Kandidat Uji',
+        'email' => 'kandidat.uji@example.com',
+    ]);
+
+    $vacancy = JobVacancies::factory()->create(['title' => 'E-Commerce Specialist']);
+
+    JobCriterias::create([
+        'job_vacancy_id' => $vacancy->id,
+        'criteria' => 'Pendidikan minimal S1',
+        'point' => 50,
+        'required' => true,
+    ]);
+
+    $application = Applications::create([
+        'candidate_id' => $candidate->id,
+        'job_vacant_id' => $vacancy->id,
+        'status' => 'applied',
+        'source' => 'Website',
+    ]);
+
+    $cvText = <<<'TEXT'
+Kandidat Uji
+Bandung, Jawa Barat | 08123456789 | kandidat.uji@example.com
+PENDIDIKAN
+Universitas Padjadjaran (2018 - 2022)
+S1 Manajemen Bisnis
+PENGALAMAN
+PT Maju Bersama
+Operations Staff (Januari 2022 - Desember 2024)
+TEXT;
+
+    $filePath = 'cv_tests/kandidat_uji.txt';
+    Storage::put($filePath, $cvText);
+
+    CandidateDocuments::create([
+        'candidate_id' => $candidate->id,
+        'type' => 'cv',
+        'filename' => 'kandidat_uji.txt',
+        'file_path' => $filePath,
+    ]);
+
+    $this->artisan('cv:reparse', ['candidate_id' => $candidate->id, '--force-heuristic' => true])
+        ->assertSuccessful();
+
+    $candidate->refresh();
+    expect($candidate->educations()->count())->toBe(1);
+    expect($candidate->experiences()->count())->toBe(1);
+    expect($candidate->location)->toBe('Bandung, Jawa Barat');
+
+    $appScore = $application->score()->first();
+    expect($appScore)->not->toBeNull();
+    expect($appScore->total_scores)->toBeGreaterThan(0);
+});
+
+test('CvParserService handles 2-column Non-ATS CV layout with parallel company and date', function () {
+    $candidate = Candidates::factory()->create([
+        'name' => 'Ameri Yulina',
+        'email' => 'ameryyulina@gmail.com',
+    ]);
+
+    $nonAtsCvText = <<<'TEXT'
+Ameri Yulina
+ameryyulina@gmail.com | +62 895386957197 | Cipayung, Kota Depok
+
+PENGALAMAN KERJA
+PREVIEW MUSLIMWEAR                                             Januari 2026 - Sekarang
+E-commerce & Ads Operations
+• Mengelola operasional e-commerce marketplace
+
+CV Bunga Lestari                                               Juni 2025 - Desember 2025
+Admin E-commerce & Ads Support
+• Mengatur harga promo dan voucher
+
+PENDIDIKAN                                                     2020 - 2023
+STT Terpadu Nurul Fikri
+Teknik Informatika
+
+PENGALAMAN ORGANISASI
+Himpunan Mahasiswa Teknik Informatika                          2021 - 2022
+Staff Divisi Humas
+TEXT;
+
+    $parser = new CvParserService;
+    $parsedData = $parser->parseAllCandidateData($candidate, $nonAtsCvText, true);
+
+    // Personal info
+    expect($parsedData['personal_info']['phone'])->toBe('+62895386957197');
+    expect($parsedData['personal_info']['location'])->toBe('Cipayung, Kota Depok');
+
+    // Experiences: should strictly contain the 2 work experiences and NOT the organization
+    expect($parsedData['experiences'])->toHaveCount(2);
+    expect($parsedData['experiences'][0]['company'])->toBe('Preview Muslimwear');
+    expect($parsedData['experiences'][0]['position'])->toBe('E-commerce & Ads Operations');
+    expect($parsedData['experiences'][1]['company'])->toBe('CV Bunga Lestari');
+    expect($parsedData['experiences'][1]['position'])->toBe('Admin E-commerce & Ads Support');
+
+    // Educations: section isolated despite trailing dates in header
+    expect($parsedData['educations'])->not->toBeEmpty();
+    expect($parsedData['educations'][0]['institution'])->toContain('Nurul Fikri');
+});
+
+test('CvParserService filters educational institutions and student organizations from experiences', function () {
+    $candidate = Candidates::factory()->create();
+
+    $cvText = <<<'TEXT'
+Budi Santoso
+081234567890 | budi@example.com | Jakarta
+
+PENGALAMAN
+Universitas Indonesia                                          2021 - 2022
+Asisten Laboratorium Komputer
+
+PT Danpac Pharma                                               2022 - 2024
+Backend Developer
+
+Ikatan Mahasiswa Sawahlunto                                    2019 - 2020
+Sekretaris
+TEXT;
+
+    $parser = new CvParserService;
+    $parsedData = $parser->parseAllCandidateData($candidate, $cvText, true);
+
+    $companies = array_column($parsedData['experiences'], 'company');
+    expect($companies)->toContain('PT Danpac Pharma');
+    expect(implode(' ', $companies))->not->toContain('Universitas Indonesia');
+    expect(implode(' ', $companies))->not->toContain('Ikatan Mahasiswa');
+});
+
+test('CvParserService falls back to multimodal when document text layer is empty', function () {
+    $candidate = Candidates::factory()->create([
+        'name' => 'Elsa Asridani',
+        'email' => 'elsa@example.com',
+    ]);
+
+    $filePath = 'cv_tests/empty_canvas.pdf';
+    Storage::disk('local')->put($filePath, 'fake-binary-pdf-content');
+
+    $cvDoc = CandidateDocuments::create([
+        'candidate_id' => $candidate->id,
+        'type' => 'cv',
+        'filename' => 'elsa_canva.pdf',
+        'file_path' => $filePath,
+    ]);
+
+    Http::fake([
+        '*' => Http::response([
+            'candidates' => [
+                [
+                    'content' => [
+                        'parts' => [
+                            [
+                                'text' => json_encode([
+                                    'personal_info' => [
+                                        'name' => 'Elsa Asridani',
+                                        'email' => 'elsa@example.com',
+                                        'phone' => '087883545869',
+                                        'age' => 26,
+                                        'location' => 'Jakarta Timur',
+                                    ],
+                                    'educations' => [
+                                        [
+                                            'degree' => 'D3',
+                                            'major' => 'Administrasi Bisnis',
+                                            'institution' => 'Institut Stiami',
+                                        ],
+                                    ],
+                                    'experiences' => [
+                                        [
+                                            'company' => 'PT Millenia Dharma Insani',
+                                            'position' => 'Customer Service',
+                                            'start_date' => '2024',
+                                            'end_date' => 'Present',
+                                        ],
+                                    ],
+                                    'skills' => [
+                                        ['name' => 'Customer Service', 'year_experience' => 2],
+                                    ],
+                                ]),
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ], 200),
+    ]);
+
+    config(['services.gemini.api_key' => 'fake-test-key']);
+
+    $parser = new CvParserService;
+    $parsedData = $parser->parseAllCandidateData($candidate, '');
+
+    expect($parsedData['personal_info']['name'])->toBe('Elsa Asridani');
+    expect($parsedData['personal_info']['location'])->toBe('Jakarta Timur');
+    expect($parsedData['educations'])->toHaveCount(1);
+    expect($parsedData['educations'][0]['institution'])->toBe('Institut Stiami');
+    expect($parsedData['experiences'])->toHaveCount(1);
+    expect($parsedData['experiences'][0]['company'])->toBe('PT Millenia Dharma Insani');
+    expect($parsedData['skills'])->toHaveCount(1);
+});
+
+test('normalizeDegree correctly maps various degree formats to standard Filament options', function () {
+    // S1 variations
+    expect(CvParserService::normalizeDegree('Bachelor'))->toBe('S1');
+    expect(CvParserService::normalizeDegree('Bachelor of Arts'))->toBe('S1');
+    expect(CvParserService::normalizeDegree("Bachelor's Degree"))->toBe('S1');
+    expect(CvParserService::normalizeDegree('Sarjana'))->toBe('S1');
+    expect(CvParserService::normalizeDegree('S.Kom'))->toBe('S1');
+    expect(CvParserService::normalizeDegree('B.Sc'))->toBe('S1');
+    expect(CvParserService::normalizeDegree('S1'))->toBe('S1');
+
+    // SMA/SMK variations
+    expect(CvParserService::normalizeDegree('SMA'))->toBe('SMA/SMK');
+    expect(CvParserService::normalizeDegree('SMK'))->toBe('SMA/SMK');
+    expect(CvParserService::normalizeDegree('High School'))->toBe('SMA/SMK');
+    expect(CvParserService::normalizeDegree('SMU'))->toBe('SMA/SMK');
+    expect(CvParserService::normalizeDegree('Sekolah Menengah Kejuruan'))->toBe('SMA/SMK');
+    expect(CvParserService::normalizeDegree('SMA/SMK'))->toBe('SMA/SMK');
+
+    // D3 variations
+    expect(CvParserService::normalizeDegree('Associate'))->toBe('D3');
+    expect(CvParserService::normalizeDegree('Associate Degree'))->toBe('D3');
+    expect(CvParserService::normalizeDegree('Diploma 3'))->toBe('D3');
+    expect(CvParserService::normalizeDegree('Ahli Madya'))->toBe('D3');
+    expect(CvParserService::normalizeDegree('D3'))->toBe('D3');
+
+    // D4 variations
+    expect(CvParserService::normalizeDegree('D4'))->toBe('D4');
+    expect(CvParserService::normalizeDegree('Diploma 4'))->toBe('D4');
+    expect(CvParserService::normalizeDegree('Sarjana Terapan'))->toBe('D4');
+
+    // S2 variations
+    expect(CvParserService::normalizeDegree('Master'))->toBe('S2');
+    expect(CvParserService::normalizeDegree('Magister'))->toBe('S2');
+    expect(CvParserService::normalizeDegree('MBA'))->toBe('S2');
+    expect(CvParserService::normalizeDegree('M.Sc'))->toBe('S2');
+    expect(CvParserService::normalizeDegree('S2'))->toBe('S2');
+
+    // S3 variations
+    expect(CvParserService::normalizeDegree('Doctor'))->toBe('S3');
+    expect(CvParserService::normalizeDegree('Doctorate'))->toBe('S3');
+    expect(CvParserService::normalizeDegree('Ph.D'))->toBe('S3');
+    expect(CvParserService::normalizeDegree('Doktoral'))->toBe('S3');
+    expect(CvParserService::normalizeDegree('S3'))->toBe('S3');
+});
+
+test('CandidateEducations automatically normalizes degree on get and set', function () {
+    $candidate = Candidates::factory()->create();
+
+    $eduBachelor = $candidate->educations()->create([
+        'degree' => 'Bachelor',
+        'major' => 'Business Management',
+        'institution' => 'Tarumanagara University',
+    ]);
+    expect($eduBachelor->degree)->toBe('S1');
+
+    $eduSma = $candidate->educations()->create([
+        'degree' => 'SMA',
+        'major' => 'IPS',
+        'institution' => 'SMA Katolik Sang Timur',
+    ]);
+    expect($eduSma->degree)->toBe('SMA/SMK');
+
+    $eduAssociate = $candidate->educations()->create([
+        'degree' => 'Associate',
+        'major' => 'Finance',
+        'institution' => 'Universitas Padjadjaran',
+    ]);
+    expect($eduAssociate->degree)->toBe('D3');
+});
+
+test('parseEducations detects high school institutions with SMA and SMK prefix', function () {
+    $cvText = <<<'TEXT'
+PENDIDIKAN
+SMA Katolik Sang Timur
+Jurusan IPS
+2015 - 2018
+
+Tarumanagara University
+Bachelor of Business Management
+2018 - 2022
+TEXT;
+
+    $parser = new CvParserService;
+    $educations = $parser->parseEducations($cvText);
+
+    expect($educations)->not->toBeEmpty();
+    $degrees = array_column($educations, 'degree');
+    expect($degrees)->toContain('SMA/SMK');
+    expect($degrees)->toContain('S1');
 });
