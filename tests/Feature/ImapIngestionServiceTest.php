@@ -10,6 +10,7 @@ use App\Services\ImapIngestionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Webklex\IMAP\Facades\Client;
 use Webklex\PHPIMAP\Address;
 use Webklex\PHPIMAP\Attachment;
 use Webklex\PHPIMAP\Attribute;
@@ -44,7 +45,7 @@ test('parseEmailMessage correctly extracts candidate details from SEEK Jobstreet
     expect($data['candidate_email'])->toBe('friska.aulia@gmail.com');
     expect($data['candidate_phone'])->toBe('+62 812-3456-7890');
     expect($data['job_title'])->toContain('E-Commerce Specialist');
-    expect($data['source'])->toBe('Email / Jobstreet');
+    expect($data['source'])->toBe('Jobstreet');
 });
 
 test('parseEmailMessage correctly extracts candidate details from direct applicant email', function () {
@@ -72,7 +73,7 @@ test('parseEmailMessage correctly extracts candidate details from direct applica
     expect($data['candidate_email'])->toBe('hendra.pratama@gmail.com');
     expect($data['candidate_phone'])->toBe('085712345678');
     expect($data['job_title'])->toContain('Graphic Designer');
-    expect($data['source'])->toBe('Email / Direct');
+    expect($data['source'])->toBe('Email');
 });
 
 test('resolveJobVacancy matches exact and normalized job vacancy titles', function () {
@@ -150,7 +151,7 @@ test('processMessage ingests candidate, creates application and documents, and d
     ]);
     $mockMessage->shouldReceive('getFrom')->andReturn([$fromAddress]);
     $mockMessage->shouldReceive('getAttachments')->andReturn($attCollection);
-    $mockMessage->shouldReceive('setFlag')->with(['Seen'])->once();
+    $mockMessage->shouldNotReceive('setFlag');
 
     $stats = [
         'total_checked' => 1,
@@ -174,7 +175,7 @@ test('processMessage ingests candidate, creates application and documents, and d
     $application = Applications::where('candidate_id', $candidate->id)->first();
     expect($application)->not->toBeNull();
     expect($application->job_vacant_id)->toBe($vacancy->id);
-    expect($application->source)->toBe('Email / Jobstreet');
+    expect($application->source)->toBe('Jobstreet');
 
     // Verify CandidateDocuments
     $document = CandidateDocuments::where('candidate_id', $candidate->id)->first();
@@ -201,7 +202,7 @@ test('processMessage ingests candidate, creates application and documents, and d
         'skipped_count' => 0,
         'failed_count' => 0,
     ];
-    $mockMessage->shouldReceive('setFlag')->with(['Seen'])->once();
+    $mockMessage->shouldNotReceive('setFlag');
     $service->processMessage($mockMessage, $statsSecondRun, false);
 
     expect($statsSecondRun['created_count'])->toBe(0);
@@ -236,7 +237,7 @@ test('processMessage ingests Jobstreet applicant without CV attachment and does 
     ]);
     $mockMessage->shouldReceive('getFrom')->andReturn([$fromAddress]);
     $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([]));
-    $mockMessage->shouldReceive('setFlag')->with(['Seen'])->once();
+    $mockMessage->shouldNotReceive('setFlag');
 
     $stats = [
         'total_checked' => 1,
@@ -290,7 +291,7 @@ test('processMessage skips non-recruitment emails like newsletters or internal n
     $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
     $mockMessage->shouldReceive('getTextBody')->andReturn('Selamat ulang tahun kepada seluruh karyawan yang berulang tahun bulan ini.');
     $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([]));
-    $mockMessage->shouldReceive('setFlag')->with(['Seen'])->once();
+    $mockMessage->shouldNotReceive('setFlag');
 
     $stats = [
         'total_checked' => 1,
@@ -314,4 +315,473 @@ test('fetch imap applications artisan command executes successfully', function (
     $this->artisan('app:fetch-imap-applications', ['--dry-run' => true])
         ->expectsOutputToContain('server IMAP')
         ->assertExitCode(0);
+});
+
+test('resolveEmailSource accurately classifies recruitment email sources', function () {
+    $service = new ImapIngestionService;
+
+    // Website Danpac
+    expect($service->resolveEmailSource('no-reply@danpac.co.id', 'Danpac Website', 'Career Submission'))->toBe('Website');
+    expect($service->resolveEmailSource('info@danpac.co.id', 'Danpac Admin', 'Career application - Admin'))->toBe('Website');
+    expect($service->resolveEmailSource('user@gmail.com', 'Applicant', 'Career submission for Sales'))->toBe('Website');
+
+    // Jobstreet / SEEK
+    expect($service->resolveEmailSource('noreply@employer.seek.com', 'Candidate via SEEK', 'Lamaran baru'))->toBe('Jobstreet');
+    expect($service->resolveEmailSource('notifications@jobstreet.com', 'Jobstreet', 'Application'))->toBe('Jobstreet');
+
+    // LinkedIn
+    expect($service->resolveEmailSource('job-notifications@linkedin.com', 'LinkedIn Jobs', 'New application'))->toBe('LinkedIn');
+    expect($service->resolveEmailSource('applicant@gmail.com', 'John via LinkedIn', 'Application for Manager'))->toBe('LinkedIn');
+
+    // Glints
+    expect($service->resolveEmailSource('noreply@glints.com', 'Glints Talent', 'Kandidat Baru'))->toBe('Glints');
+    expect($service->resolveEmailSource('applicant@gmail.com', 'Jane Doe', 'Lamaran via Glints - Accounting'))->toBe('Glints');
+
+    // Email (Pelamar langsung via IMAP - semua email non-portal)
+    expect($service->resolveEmailSource('budi@gmail.com', 'Budi Hartono', 'Lamaran Kerja Staff Logistik'))->toBe('Email');
+    expect($service->resolveEmailSource('info@vendor.com', 'Vendor Notice', 'Informasi Jadwal Maintenance Server'))->toBe('Email');
+});
+
+test('parseEmailMessage extracts candidate data from website career submission email without using bot email', function () {
+    $service = new ImapIngestionService;
+
+    $mockMessage = Mockery::mock(Message::class);
+    $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
+    $mockMessage->shouldReceive('getTextBody')->andReturn(
+        "Career Submission dari Website Danpac:\n\n".
+        "Nama Lengkap: Budi Santoso\n".
+        "Email: budi.santoso@gmail.com\n".
+        "Nomor Telepon: 081234567890\n".
+        "Posisi yang dilamar: Product Executive\n\n".
+        'Pesan: Saya sangat tertarik untuk berkontribusi di PT Danpac Pharma.'
+    );
+    $mockMessage->shouldReceive('getSubject')->andReturn('Career Submission - Product Executive - Budi Santoso');
+
+    $fromAddress = new Address((object) [
+        'mail' => 'no-reply@danpac.co.id',
+        'personal' => 'Danpac Career Web',
+    ]);
+    $mockMessage->shouldReceive('getFrom')->andReturn([$fromAddress]);
+
+    $data = $service->parseEmailMessage($mockMessage);
+
+    expect($data['source'])->toBe('Website');
+    expect($data['candidate_name'])->toBe('Budi Santoso');
+    expect($data['candidate_email'])->toBe('budi.santoso@gmail.com');
+    expect($data['candidate_email'])->not->toBe('no-reply@danpac.co.id');
+    expect($data['candidate_phone'])->toBe('081234567890');
+    expect($data['job_title'])->toBe('Product Executive');
+});
+
+test('processMessage ingests website career submission with CV attachment', function () {
+    Storage::fake('public');
+    Storage::fake('local');
+    Queue::fake();
+
+    $vacancy = JobVacancies::factory()->create([
+        'title' => 'Product Executive',
+    ]);
+
+    $service = new ImapIngestionService;
+
+    $mockAttachment = Mockery::mock(Attachment::class);
+    $mockAttachment->shouldReceive('getName')->andReturn('cv_budi_santoso.pdf');
+    $mockAttachment->shouldReceive('getExtension')->andReturn('pdf');
+    $mockAttachment->shouldReceive('getContent')->andReturn('%PDF-1.4 sample website candidate cv');
+
+    $attCollection = new AttachmentCollection([$mockAttachment]);
+
+    $mockMessage = Mockery::mock(Message::class);
+    $mockMessage->shouldReceive('getMessageId')->andReturn(new Attribute('message_id', '<web-career-9988@danpac.co.id>'));
+    $mockMessage->shouldReceive('getUid')->andReturn(808);
+    $mockMessage->shouldReceive('getSubject')->andReturn('Career Submission - Product Executive');
+    $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
+    $mockMessage->shouldReceive('getTextBody')->andReturn(
+        "Website Submission Details\n".
+        "Nama Lengkap: Budi Santoso\n".
+        "Email: budi.santoso@gmail.com\n".
+        "Nomor Telepon: 081234567890\n".
+        'Posisi yang dilamar: Product Executive'
+    );
+
+    $fromAddress = new Address((object) [
+        'mail' => 'no-reply@danpac.co.id',
+        'personal' => 'Danpac Webmaster',
+    ]);
+    $mockMessage->shouldReceive('getFrom')->andReturn([$fromAddress]);
+    $mockMessage->shouldReceive('getAttachments')->andReturn($attCollection);
+    $mockMessage->shouldNotReceive('setFlag');
+
+    $stats = [
+        'total_checked' => 1,
+        'created_count' => 0,
+        'skipped_count' => 0,
+        'failed_count' => 0,
+    ];
+
+    $service->processMessage($mockMessage, $stats, false);
+
+    expect($stats['created_count'])->toBe(1);
+    expect($stats['skipped_count'])->toBe(0);
+
+    $candidate = Candidates::where('email', 'budi.santoso@gmail.com')->first();
+    expect($candidate)->not->toBeNull();
+    expect($candidate->name)->toBe('Budi Santoso');
+    expect($candidate->phone)->toBe('081234567890');
+
+    $application = Applications::where('candidate_id', $candidate->id)->first();
+    expect($application)->not->toBeNull();
+    expect($application->job_vacant_id)->toBe($vacancy->id);
+    expect($application->source)->toBe('Website');
+
+    $doc = CandidateDocuments::where('candidate_id', $candidate->id)->first();
+    expect($doc)->not->toBeNull();
+    expect($doc->type)->toBe('cv');
+    Storage::disk('public')->assertExists($doc->file_path);
+
+    $log = EmailIngestionLogs::where('message_id', 'web-career-9988@danpac.co.id')->first();
+    expect($log)->not->toBeNull();
+    expect($log->status)->toBe('success');
+    expect($log->candidate_email)->toBe('budi.santoso@gmail.com');
+
+    Queue::assertPushed(ParseAndScoreCvJob::class, function ($job) use ($application) {
+        return $job->applicationId === $application->id;
+    });
+});
+
+test('processMessage skips website career submission when Position is NONE or placeholder', function () {
+    $service = new ImapIngestionService;
+
+    $mockMessage = Mockery::mock(Message::class);
+    $mockMessage->shouldReceive('getMessageId')->andReturn(new Attribute('message_id', '<web-none-1122@danpac.co.id>'));
+    $mockMessage->shouldReceive('getUid')->andReturn(909);
+    $mockMessage->shouldReceive('getSubject')->andReturn('Career Submission');
+    $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
+    $mockMessage->shouldReceive('getTextBody')->andReturn(
+        "Hi Admin,\n\n".
+        "There's a new Career Submission data, please check this out :\n\n".
+        "Name : Dwi Aqil Andryan\n\n".
+        "Email : dwiaqilandryan@gmail.com\n\n".
+        "Pesan : saya siap berkontribusi\n\n".
+        "Handphone : 081378623334\n\n".
+        "Position : NONE\n\n".
+        "Best Regards,\nCMS DANPAC"
+    );
+
+    $fromAddress = new Address((object) [
+        'mail' => 'no-reply@danpac.co.id',
+        'personal' => 'CMS DANPAC',
+    ]);
+    $mockMessage->shouldReceive('getFrom')->andReturn([$fromAddress]);
+    $mockMessage->shouldNotReceive('setFlag');
+
+    $stats = [
+        'total_checked' => 1,
+        'created_count' => 0,
+        'skipped_count' => 0,
+        'failed_count' => 0,
+    ];
+
+    $service->processMessage($mockMessage, $stats, false);
+
+    expect($stats['skipped_count'])->toBe(1);
+    expect($stats['created_count'])->toBe(0);
+
+    expect(Candidates::where('email', 'dwiaqilandryan@gmail.com')->exists())->toBeFalse();
+
+    $log = EmailIngestionLogs::where('message_id', 'web-none-1122@danpac.co.id')->first();
+    expect($log)->not->toBeNull();
+    expect($log->status)->toBe('skipped');
+    expect($log->reason)->toContain('Position is invalid or empty');
+});
+
+test('fetch imap applications artisan command supports account and folder options', function () {
+    $this->artisan('app:fetch-imap-applications', [
+        '--account' => 'recruitment',
+        '--folder' => 'Applications',
+        '--dry-run' => true,
+        '--limit' => 1,
+    ])
+        ->expectsOutputToContain("akun 'recruitment' folder 'Applications'")
+        ->assertExitCode(0);
+});
+
+test('fetch imap applications artisan command supports all accounts processing', function () {
+    $this->artisan('app:fetch-imap-applications', [
+        '--account' => 'all',
+        '--dry-run' => true,
+        '--limit' => 1,
+    ])
+        ->expectsOutputToContain("akun 'recruitment'")
+        ->expectsOutputToContain("akun 'ridwan'")
+        ->assertExitCode(0);
+});
+
+test('fetch imap applications artisan command supports multi folder option', function () {
+    $this->artisan('app:fetch-imap-applications', [
+        '--account' => 'recruitment',
+        '--folder' => 'Applications,INBOX',
+        '--dry-run' => true,
+        '--limit' => 1,
+    ])
+        ->expectsOutputToContain("akun 'recruitment' folder [Applications, INBOX]")
+        ->assertExitCode(0);
+});
+
+test('extractJobTitleAndCandidateNameFromSubject parses lamaran, lowongan, and direct position formats', function () {
+    $service = new ImapIngestionService;
+
+    // Buat lowongan acuan di database untuk pengujian nama posisi langsung
+    JobVacancies::factory()->create(['title' => 'Graphic Designer']);
+    JobVacancies::factory()->create(['title' => 'Backend Developer']);
+
+    // 1. Lamaran [Posisi] dengan kurung siku
+    $res1 = $service->extractJobTitleAndCandidateNameFromSubject('Lamaran [Graphic Designer] - Budi Santoso');
+    expect($res1['job_title'])->toBe('Graphic Designer');
+    expect($res1['candidate_name'])->toBe('Budi Santoso');
+
+    // 2. Lowongan [Posisi] dengan kurung siku
+    $res2 = $service->extractJobTitleAndCandidateNameFromSubject('Lowongan [Backend Developer] - Siti Rahma');
+    expect($res2['job_title'])->toBe('Backend Developer');
+    expect($res2['candidate_name'])->toBe('Siti Rahma');
+
+    // 3. Lowongan Posisi tanpa kurung siku
+    $res3 = $service->extractJobTitleAndCandidateNameFromSubject('Lowongan Graphic Designer');
+    expect($res3['job_title'])->toBe('Graphic Designer');
+
+    // 4. Langsung posisi dalam kurung siku
+    $res4 = $service->extractJobTitleAndCandidateNameFromSubject('[Graphic Designer] - Budi');
+    expect($res4['job_title'])->toBe('Graphic Designer');
+    expect($res4['candidate_name'])->toBe('Budi');
+
+    // 5. Langsung nama posisi dengan pemisah strip: Posisi - Nama
+    $res5 = $service->extractJobTitleAndCandidateNameFromSubject('Graphic Designer - Budi Santoso');
+    expect($res5['job_title'])->toBe('Graphic Designer');
+    expect($res5['candidate_name'])->toBe('Budi Santoso');
+
+    // 6. Langsung nama posisi dengan pemisah strip: Nama - Posisi
+    $res6 = $service->extractJobTitleAndCandidateNameFromSubject('Budi Santoso - Graphic Designer');
+    expect($res6['job_title'])->toBe('Graphic Designer');
+    expect($res6['candidate_name'])->toBe('Budi Santoso');
+
+    // 7. Langsung nama posisi tunggal
+    $res7 = $service->extractJobTitleAndCandidateNameFromSubject('Graphic Designer');
+    expect($res7['job_title'])->toBe('Graphic Designer');
+});
+
+test('parseEmailMessage correctly extracts position, candidate name, and sets Email source for email applications', function () {
+    $service = new ImapIngestionService;
+
+    JobVacancies::factory()->create(['title' => 'Backend Developer']);
+
+    $mockMessage = Mockery::mock(Message::class);
+    $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
+    $mockMessage->shouldReceive('getTextBody')->andReturn(
+        "Selamat siang,\n\n".
+        "Berikut terlampir CV saya untuk posisi yang tertera pada subjek email.\n".
+        "Nomor HP: 081299887766\n"
+    );
+    $mockMessage->shouldReceive('getSubject')->andReturn('Lowongan [Backend Developer] - Siti Rahma');
+
+    $fromAddress = new Address((object) [
+        'mail' => 'siti.rahma@yahoo.com',
+        'personal' => '',
+    ]);
+    $mockMessage->shouldReceive('getFrom')->andReturn([$fromAddress]);
+
+    $data = $service->parseEmailMessage($mockMessage);
+
+    expect($data['source'])->toBe('Email');
+    expect($data['job_title'])->toBe('Backend Developer');
+    expect($data['candidate_name'])->toBe('Siti Rahma');
+    expect($data['candidate_email'])->toBe('siti.rahma@yahoo.com');
+    expect($data['candidate_phone'])->toBe('081299887766');
+});
+
+test('sanitizeCandidateName strips enclosing quotes but preserves internal apostrophes', function () {
+    $service = new ImapIngestionService;
+
+    expect($service->sanitizeCandidateName('"Yustina Magdalena"'))->toBe('Yustina Magdalena');
+    expect($service->sanitizeCandidateName("'DEVI INDAH'"))->toBe('DEVI INDAH');
+    expect($service->sanitizeCandidateName('“Budi Santoso”'))->toBe('Budi Santoso');
+    expect($service->sanitizeCandidateName('‘Ayu MJ’'))->toBe('Ayu MJ');
+    expect($service->sanitizeCandidateName('\"Hendra Pratama\"'))->toBe('Hendra Pratama');
+    expect($service->sanitizeCandidateName('"Vic\' FT"'))->toBe("Vic' FT");
+    expect($service->sanitizeCandidateName("Caesario Mi'radz"))->toBe("Caesario Mi'radz");
+});
+
+test('processMessage strips enclosing quotes from candidate name in header and assigns Email source', function () {
+    $service = new ImapIngestionService;
+
+    $mockMessage = Mockery::mock(Message::class);
+    $mockMessage->shouldReceive('getMessageId')->andReturn(new Attribute('message_id', '<quotes-candidate-test@example.com>'));
+    $mockMessage->shouldReceive('getUid')->andReturn(334);
+    $mockMessage->shouldReceive('getSubject')->andReturn('Lamaran Pekerjaan: Graphic Designer');
+    $fromAddress = new Address((object) [
+        'mail' => 'quotes.test@example.com',
+        'personal' => '"Yustina Magdalena"',
+    ]);
+    $mockMessage->shouldReceive('getFrom')->andReturn([$fromAddress]);
+    $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
+    $mockMessage->shouldReceive('getTextBody')->andReturn('Halo HRD, terlampir CV saya.');
+    $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([]));
+    $mockMessage->shouldNotReceive('setFlag');
+
+    $stats = [
+        'total_checked' => 1,
+        'created_count' => 0,
+        'skipped_count' => 0,
+        'failed_count' => 0,
+    ];
+
+    $service->processMessage($mockMessage, $stats, false);
+
+    expect($stats['created_count'])->toBe(1);
+
+    $candidate = Candidates::where('email', 'quotes.test@example.com')->first();
+    expect($candidate)->not->toBeNull();
+    expect($candidate->name)->toBe('Yustina Magdalena');
+
+    $app = Applications::where('candidate_id', $candidate->id)->first();
+    expect($app)->not->toBeNull();
+    expect($app->source)->toBe('Email');
+});
+
+test('processMessage ingests email with CV attachment and arbitrary subject as Email source', function () {
+    $service = new ImapIngestionService;
+
+    $mockMessage = Mockery::mock(Message::class);
+    $mockMessage->shouldReceive('getMessageId')->andReturn(new Attribute('message_id', '<account-rec-test@example.com>'));
+    $mockMessage->shouldReceive('getUid')->andReturn(335);
+    $mockMessage->shouldReceive('getSubject')->andReturn('Account Receivable');
+    $fromAddress = new Address((object) [
+        'mail' => 'ayu.mj@example.com',
+        'personal' => '"Ayu MJ"',
+    ]);
+    $mockMessage->shouldReceive('getFrom')->andReturn([$fromAddress]);
+    $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
+    $mockMessage->shouldReceive('getTextBody')->andReturn('Dear HRD, please find my attached CV.');
+
+    $mockAttachment = Mockery::mock(Attachment::class);
+    $mockAttachment->shouldReceive('getName')->andReturn('CV_Ayu_MJ.pdf');
+    $mockAttachment->shouldReceive('getExtension')->andReturn('pdf');
+    $mockAttachment->shouldReceive('getContent')->andReturn('%PDF-1.4 mock pdf content');
+
+    $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([$mockAttachment]));
+    $mockMessage->shouldNotReceive('setFlag');
+
+    $stats = [
+        'total_checked' => 1,
+        'created_count' => 0,
+        'skipped_count' => 0,
+        'failed_count' => 0,
+    ];
+
+    $service->processMessage($mockMessage, $stats, false);
+
+    expect($stats['created_count'])->toBe(1);
+
+    $candidate = Candidates::where('email', 'ayu.mj@example.com')->first();
+    expect($candidate)->not->toBeNull();
+    expect($candidate->name)->toBe('Ayu Mj');
+
+    $app = Applications::where('candidate_id', $candidate->id)->first();
+    expect($app)->not->toBeNull();
+    expect($app->source)->toBe('Email');
+});
+
+test('processMessage does not mark email as Seen when mark_as_seen config is false', function () {
+    config(['imap.options.mark_as_seen' => false]);
+    $service = new ImapIngestionService;
+
+    $mockMessage = Mockery::mock(Message::class);
+    $mockMessage->shouldReceive('getMessageId')->andReturn(new Attribute('message_id', '<unseen-test@example.com>'));
+    $mockMessage->shouldReceive('getUid')->andReturn(771);
+    $mockMessage->shouldReceive('getSubject')->andReturn('Lamaran Kerja: Staff Admin');
+    $fromAddress = new Address((object) [
+        'mail' => 'budi.unseen@example.com',
+        'personal' => 'Budi Unseen',
+    ]);
+    $mockMessage->shouldReceive('getFrom')->andReturn([$fromAddress]);
+    $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
+    $mockMessage->shouldReceive('getTextBody')->andReturn('Halo HRD, terlampir lamaran saya.');
+    $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([]));
+    $mockMessage->shouldNotReceive('setFlag');
+
+    $stats = [
+        'total_checked' => 1,
+        'created_count' => 0,
+        'skipped_count' => 0,
+        'failed_count' => 0,
+    ];
+
+    $service->processMessage($mockMessage, $stats, false, 'recruitment', 'Applications');
+
+    expect($stats['created_count'])->toBe(1);
+    $log = EmailIngestionLogs::where('message_id', 'unseen-test@example.com')->first();
+    expect($log)->not->toBeNull();
+    expect($log->account)->toBe('recruitment');
+    expect($log->folder)->toBe('Applications');
+});
+
+test('processMessage marks email as Seen when mark_as_seen config is true', function () {
+    config(['imap.options.mark_as_seen' => true]);
+    $service = new ImapIngestionService;
+
+    $mockMessage = Mockery::mock(Message::class);
+    $mockMessage->shouldReceive('getMessageId')->andReturn(new Attribute('message_id', '<seen-test@example.com>'));
+    $mockMessage->shouldReceive('getUid')->andReturn(772);
+    $mockMessage->shouldReceive('getSubject')->andReturn('Lamaran Kerja: Staff Gudang');
+    $fromAddress = new Address((object) [
+        'mail' => 'andi.seen@example.com',
+        'personal' => 'Andi Seen',
+    ]);
+    $mockMessage->shouldReceive('getFrom')->andReturn([$fromAddress]);
+    $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
+    $mockMessage->shouldReceive('getTextBody')->andReturn('Halo HRD, saya melamar staf gudang.');
+    $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([]));
+    $mockMessage->shouldReceive('setFlag')->with(['Seen'])->once();
+
+    $stats = [
+        'total_checked' => 1,
+        'created_count' => 0,
+        'skipped_count' => 0,
+        'failed_count' => 0,
+    ];
+
+    $service->processMessage($mockMessage, $stats, false, 'recruitment', 'Applications');
+
+    expect($stats['created_count'])->toBe(1);
+});
+
+test('fetchAndIngest filters out UIDs that already exist in email_ingestion_logs', function () {
+    EmailIngestionLogs::create([
+        'message_id' => '<already-ingested@example.com>',
+        'message_uid' => 5001,
+        'account' => 'recruitment',
+        'folder' => 'INBOX',
+        'status' => 'success',
+    ]);
+
+    $mockQuery = Mockery::mock();
+    $mockQuery->shouldReceive('whereUnseen')->andReturnSelf();
+    $mockQuery->shouldReceive('search')->andReturn(collect([5001]));
+
+    $mockFolder = Mockery::mock();
+    $mockFolder->shouldReceive('query')->andReturn($mockQuery);
+
+    $mockClient = Mockery::mock();
+    $mockClient->shouldReceive('connect')->andReturnSelf();
+    $mockClient->shouldReceive('getFolder')->with('INBOX')->andReturn($mockFolder);
+    $mockClient->shouldReceive('disconnect')->andReturnSelf();
+
+    Client::shouldReceive('account')
+        ->with('recruitment')
+        ->andReturn($mockClient);
+
+    $service = new ImapIngestionService;
+    $stats = $service->fetchAndIngest(10, true, false, 'recruitment', ['INBOX']);
+
+    expect($stats['total_checked'])->toBe(0);
+    expect($stats['created_count'])->toBe(0);
 });

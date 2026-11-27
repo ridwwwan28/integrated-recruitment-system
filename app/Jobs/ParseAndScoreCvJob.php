@@ -7,6 +7,7 @@ use App\Services\CvParserService;
 use App\Services\ScoringEngineService;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\Facades\Log;
 
 class ParseAndScoreCvJob implements ShouldQueue
 {
@@ -25,15 +26,27 @@ class ParseAndScoreCvJob implements ShouldQueue
             return;
         }
 
-        // 1. Extract all candidate data (personal info, educations, experiences, skills)
-        if ($application->candidate) {
-            $parsedData = $parser->parseAllCandidateData($application->candidate, $this->rawCvText);
-            $parser->saveParsedDataToCandidate($application->candidate, $parsedData);
-        } else {
-            $parser->parseAndExtractSkills($application, $this->rawCvText);
+        // 1. Ekstraksi data kandidat (informasi pribadi, pendidikan, pengalaman kerja, keahlian)
+        try {
+            if ($application->candidate) {
+                $parsedData = $parser->parseAllCandidateData($application->candidate, $this->rawCvText);
+                $parser->saveParsedDataToCandidate($application->candidate, $parsedData);
+            } else {
+                $parser->parseAndExtractSkills($application, $this->rawCvText);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('ParseAndScoreCvJob: Gagal mengekstrak data CV untuk aplikasi #'.$this->applicationId.': '.$e->getMessage(), [
+                'exception' => $e,
+            ]);
         }
 
-        // 2. Evaluate and store scores
-        $scoring->evaluateAndScore($application);
+        // 2. Evaluasi dan simpan kalkulasi skor kriteria lamaran
+        try {
+            $scoring->evaluateAndScore($application);
+        } catch (\Throwable $e) {
+            Log::warning('ParseAndScoreCvJob: Gagal menghitung skor untuk aplikasi #'.$this->applicationId.': '.$e->getMessage(), [
+                'exception' => $e,
+            ]);
+        }
     }
 }

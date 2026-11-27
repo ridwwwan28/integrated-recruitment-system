@@ -4,6 +4,8 @@ namespace App\Observers;
 
 use App\Models\ApplicationHistories;
 use App\Models\Applications;
+use App\Models\JobVacancies;
+use App\Services\ScoringEngineService;
 
 class ApplicationsObserver
 {
@@ -26,12 +28,29 @@ class ApplicationsObserver
      */
     public function updated(Applications $application): void
     {
-        if ($application->isDirty('status')) {
+        if ($application->wasChanged('status')) {
             ApplicationHistories::create([
                 'application_id' => $application->id,
                 'status' => $application->status,
                 'notes' => 'Status lamaran diperbarui menjadi '.ucfirst($application->status),
             ]);
+        }
+
+        if ($application->wasChanged('job_vacant_id')) {
+            $oldVacancyId = $application->getRawOriginal('job_vacant_id');
+            $oldVacancy = $oldVacancyId ? JobVacancies::find($oldVacancyId) : null;
+            $newVacancy = $application->vacancy;
+
+            $oldTitle = $oldVacancy?->title ?? 'Tidak Ada Lowongan';
+            $newTitle = $newVacancy?->title ?? 'Tidak Ada Lowongan';
+
+            ApplicationHistories::create([
+                'application_id' => $application->id,
+                'status' => $application->status,
+                'notes' => "Lowongan pekerjaan diubah dari {$oldTitle} menjadi {$newTitle}.",
+            ]);
+
+            app(ScoringEngineService::class)->evaluateAndScore($application);
         }
     }
 }

@@ -13,13 +13,37 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use PhpOffice\PhpWord\Element\Table;
 use PhpOffice\PhpWord\IOFactory as WordIOFactory;
+use Smalot\PdfParser\Config;
 use Smalot\PdfParser\Parser as PdfParser;
 
 class CvParserService
 {
     /**
-     * Parse all structured candidate data from CV text/document.
-     * Returns standard array containing personal_info, educations, experiences, and skills.
+     * Membersihkan string dari byte UTF-8 invalid, surrogate pair UTF-16, dan karakter kontrol yang dapat memicu galat database.
+     */
+    public static function sanitizeUtf8(?string $text): string
+    {
+        if ($text === null || $text === '') {
+            return '';
+        }
+
+        // Hapus surrogate pairs UTF-16 (U+D800 s.d. U+DFFF) pada level raw bytes (tanpa modifier /u PCRE2)
+        $clean = (string) preg_replace('/\xED[\xA0-\xBF][\x80-\xBF]/', '', $text);
+
+        // Hapus karakter kontrol non-printable selain tab (\x09), newline (\x0A), carriage return (\x0D)
+        $clean = (string) preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $clean);
+
+        // Bersihkan dan normalisasi sequence UTF-8 yang tidak valid
+        mb_substitute_character('none');
+        $clean = mb_convert_encoding($clean, 'UTF-8', 'UTF-8');
+        $clean = (string) iconv('UTF-8', 'UTF-8//IGNORE', $clean);
+
+        return $clean;
+    }
+
+    /**
+     * Mengekstrak seluruh data terstruktur kandidat dari teks/dokumen CV.
+     * Mengembalikan array standar yang memuat personal_info, educations, experiences, dan skills.
      *
      * @return array{
      *     personal_info: array{name: ?string, email: ?string, phone: ?string, age: ?int, location: ?string},
@@ -38,14 +62,15 @@ class CvParserService
         } elseif ($cvDoc && $cvDoc->file_path) {
             $docText = $this->extractTextFromDocument($cvDoc);
         }
+        $docText = self::sanitizeUtf8($docText);
         $docText = str_replace(["\u{2013}", "\u{2014}", "\u{2212}"], '-', $docText);
 
-        // Check actual file text layer to accurately detect image/Canva flat PDFs
+        // Periksa lapisan teks berkas asli untuk mendeteksi PDF berbasis gambar atau Canva secara akurat
         $actualFileText = ($cvDoc && $cvDoc->file_path) ? $this->extractTextFromDocument($cvDoc) : $docText;
 
-        // Try AI Parser first if API key is configured and not forced to heuristic
+        // Coba parser AI terlebih dahulu jika API key terkonfigurasi dan tidak dipaksa ke heuristik
         if (! $forceHeuristic && $this->shouldUseAi()) {
-            // For scanned / image / Canva PDFs where text layer is empty or under 50 chars, use Gemini multimodal vision
+            // Untuk PDF pindaian, gambar, atau Canva dengan lapisan teks kosong atau di bawah 50 karakter, gunakan Gemini multimodal vision
             if ($cvDoc && mb_strlen(trim($actualFileText)) < 50 && $this->isMultimodalSupported($cvDoc)) {
                 $multimodalResult = $this->parseDocumentMultimodal($cvDoc);
                 if ($multimodalResult !== null) {
@@ -61,7 +86,7 @@ class CvParserService
             }
         }
 
-        // If document text is empty, fall back to candidate metadata for heuristic extraction
+        // Jika teks dokumen kosong, gunakan metadata kandidat sebagai fallback ekstraksi heuristik
         $textToParse = ! empty(trim($docText)) ? $docText : implode(' ', array_filter([
             $candidate->name,
             $candidate->location,
@@ -69,12 +94,12 @@ class CvParserService
             $candidate->phone,
         ]));
 
-        // Fallback to pattern-based heuristic extractor
+        // Fallback ke ekstraktor heuristik berbasis pola regex
         return $this->extractHeuristically($textToParse, $candidate);
     }
 
     /**
-     * Persist parsed CV data into candidates and related tables in a transaction.
+     * Menyimpan data hasil parsing CV ke kandidat dan tabel relasi terkait dalam transaksi database.
      *
      * @param  array{
      *     personal_info?: array{name?: ?string, email?: ?string, phone?: ?string, age?: ?int, location?: ?string},
@@ -86,53 +111,58 @@ class CvParserService
     public function saveParsedDataToCandidate(Candidates $candidate, array $parsedData): void
     {
         DB::transaction(function () use ($candidate, $parsedData) {
-            // 1. Update personal info if present in parsed data
+            // Perbarui informasi pribadi jika tersedia pada data hasil parsing
             $personal = $parsedData['personal_info'] ?? [];
             $candidateUpdates = [];
 
             if (! empty($personal['email'])) {
-                $candidateUpdates['email'] = $personal['email'];
+                $candidateUpdates['email'] = self::sanitizeUtf8($personal['email']);
             }
             if (! empty($personal['phone'])) {
-                $candidateUpdates['phone'] = $personal['phone'];
+                $candidateUpdates['phone'] = self::sanitizeUtf8($personal['phone']);
             }
             if (! empty($personal['age'])) {
                 $candidateUpdates['age'] = (int) $personal['age'];
             }
             if (! empty($personal['location'])) {
-                $candidateUpdates['location'] = $personal['location'];
+                $candidateUpdates['location'] = self::sanitizeUtf8($personal['location']);
             }
-            if (! empty($personal['name']) && (empty($candidate->name) || in_array(strtolower($candidate->name), ['new candidate', 'candidate']))) {
-                $candidateUpdates['name'] = $personal['name'];
+            if (! empty($personal['name'])) {
+                $cleanName = self::sanitizeCandidateName(self::sanitizeUtf8($personal['name']));
+                $genericPlaceholders = ['candidate full name', 'full name', 'name', 'nama', 'new candidate', 'candidate'];
+                $jobTitlePattern = '/\b(?:developer|engineer|programmer|coder|fullstack|frontend|backend|devops|designer|specialist|manager|lead|officer|staff|intern|analyst|administrator|executive|supervisor|assistant)\b/i';
+                if ($cleanName !== '' && ! in_array(strtolower($cleanName), $genericPlaceholders, true) && ! preg_match($jobTitlePattern, $cleanName)) {
+                    $candidateUpdates['name'] = $cleanName;
+                }
             }
 
             if (! empty($candidateUpdates)) {
                 $candidate->update($candidateUpdates);
             }
 
-            // 2. Sync educations
+            // Sinkronisasi data pendidikan
             if (! empty($parsedData['educations'])) {
                 $candidate->educations()->delete();
                 foreach ($parsedData['educations'] as $edu) {
-                    $institution = trim($edu['institution'] ?? '');
+                    $institution = trim(self::sanitizeUtf8($edu['institution'] ?? ''));
                     if ($institution === '') {
                         continue;
                     }
 
                     $candidate->educations()->create([
                         'degree' => self::normalizeDegree($edu['degree'] ?? null),
-                        'major' => ! empty($edu['major']) ? trim($edu['major']) : null,
+                        'major' => ! empty($edu['major']) ? trim(self::sanitizeUtf8($edu['major'])) : null,
                         'institution' => $institution,
                     ]);
                 }
             }
 
-            // 3. Sync experiences
+            // Sinkronisasi data pengalaman kerja
             if (! empty($parsedData['experiences'])) {
                 $candidate->experiences()->delete();
                 foreach ($parsedData['experiences'] as $exp) {
-                    $company = ! empty($exp['company']) ? trim($exp['company']) : null;
-                    $position = ! empty($exp['position']) ? trim($exp['position']) : null;
+                    $company = ! empty($exp['company']) ? trim(self::sanitizeUtf8($exp['company'])) : null;
+                    $position = ! empty($exp['position']) ? trim(self::sanitizeUtf8($exp['position'])) : null;
 
                     if ($company === null && $position === null) {
                         continue;
@@ -147,11 +177,11 @@ class CvParserService
                 }
             }
 
-            // 4. Sync skills
+            // Sinkronisasi data keahlian
             if (! empty($parsedData['skills'])) {
                 foreach ($parsedData['skills'] as $skillItem) {
                     $skillName = is_array($skillItem) ? ($skillItem['name'] ?? '') : (string) $skillItem;
-                    $skillName = trim($skillName);
+                    $skillName = trim(self::sanitizeUtf8($skillName));
 
                     if ($skillName === '') {
                         continue;
@@ -176,10 +206,10 @@ class CvParserService
     }
 
     /**
-     * Parse text/file from application candidate documents and attach matched skills.
-     * Maintained for backwards compatibility.
+     * Mengekstrak teks/berkas dokumen pelamar dan menghubungkan keahlian yang cocok.
+     * Dipertahankan untuk kompatibilitas ke belakang (backwards compatibility).
      *
-     * @return array<int, string> List of matched skill names
+     * @return array<int, string> Daftar nama keahlian yang cocok
      */
     public function parseAndExtractSkills(Applications $application, ?string $rawText = null): array
     {
@@ -196,7 +226,7 @@ class CvParserService
     }
 
     /**
-     * Get candidate CV document record if available.
+     * Mengambil rekaman dokumen CV kandidat jika tersedia.
      */
     public function getCandidateCvDocument(Candidates $candidate): ?CandidateDocuments
     {
@@ -211,7 +241,7 @@ class CvParserService
     }
 
     /**
-     * Check if a document is supported by the multimodal AI vision parser.
+     * Memeriksa apakah format dokumen didukung oleh parser multimodal AI vision.
      */
     public function isMultimodalSupported(CandidateDocuments $document): bool
     {
@@ -221,7 +251,7 @@ class CvParserService
     }
 
     /**
-     * Extract raw text from candidate documents or attributes.
+     * Mengekstrak teks mentah dari dokumen kandidat atau atribut kandidat.
      */
     public function extractRawText(Candidates $candidate, ?string $rawText = null): string
     {
@@ -252,7 +282,7 @@ class CvParserService
     }
 
     /**
-     * Heuristic extractor for personal info, education, experience, and skills.
+     * Ekstraktor heuristik untuk informasi pribadi, pendidikan, pengalaman, dan keahlian.
      *
      * @return array{
      *     personal_info: array{name: ?string, email: ?string, phone: ?string, age: ?int, location: ?string},
@@ -272,19 +302,21 @@ class CvParserService
     }
 
     /**
-     * Parse personal details: name, email, phone, age, location.
+     * Mengekstrak rincian data pribadi: nama, email, nomor telepon, usia, dan lokasi domisili.
      *
      * @return array{name: ?string, email: ?string, phone: ?string, age: ?int, location: ?string}
      */
     public function parsePersonalInfo(string $text, Candidates $candidate): array
     {
-        // 1. Email
+        $text = self::sanitizeUtf8($text);
+
+        // Ekstraksi alamat email
         $email = null;
         if (preg_match('/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/', $text, $matches)) {
             $email = strtolower(trim($matches[0]));
         }
 
-        // 2. Phone — supports +62, 08xx, area codes with parentheses, various separators
+        // Ekstraksi nomor telepon — mendukung format +62, 08xx, kode area dengan tanda kurung, dan berbagai pemisah
         $phone = null;
         $phonePatterns = [
             '/(?:\+?62|0)[\-.\s]?[2-9][0-9]{1,3}(?:[\-.\s]?[0-9]{2,5}){2,4}/',
@@ -297,7 +329,7 @@ class CvParserService
             }
         }
 
-        // 3. Age — explicit keywords first, then birth-year derivation
+        // Ekstraksi usia — prioritaskan kata kunci eksplisit, lalu perhitungan berdasarkan tahun lahir
         $age = null;
         if (preg_match('/(?:usia|umur|age)\s*[:=]?\s*(\d{2})\s*(?:tahun|thn|years?|yo)?/i', $text, $matches)) {
             $age = (int) $matches[1];
@@ -309,7 +341,7 @@ class CvParserService
             }
         } elseif (preg_match('/\b(\d{2})\s*(?:tahun|thn|years\s*old)\b/i', $text, $matches)) {
             $detectedAge = (int) $matches[1];
-            // Avoid picking up experience duration (e.g. "10 tahun pengalaman" before a non-exp context)
+            // Cegah salah deteksi durasi pengalaman (misal: "10 tahun pengalaman" sebelum konteks non-pengalaman)
             $fullMatch = $matches[0];
             $pos = strpos($text, $fullMatch);
             $contextBefore = $pos > 0 ? substr($text, max(0, $pos - 40), 40) : '';
@@ -318,7 +350,7 @@ class CvParserService
             }
         }
 
-        // 4. Location / Domisili
+        // Ekstraksi domisili / lokasi
         $location = null;
 
         $cities = [
@@ -405,14 +437,14 @@ class CvParserService
             'Ternate',
         ];
 
-        // 4a. Explicit label first: require colon or line start (e.g. "Domisili: Jakarta Selatan")
+        // Prioritaskan label eksplisit: wajib didahului tanda titik dua atau di awal baris (misal: "Domisili: Jakarta Selatan")
         if (preg_match('/^[ \t]*(?:domisili|alamat|lokasi|location|address)\s*[:\-]?\s*([^\r\n,]{3,60})/im', $text, $matches)) {
             $location = trim($matches[1]);
         } elseif (preg_match('/\b(?:domisili|alamat|lokasi|location)\s*[:=]\s*([^\r\n,]{3,60})/i', $text, $matches)) {
             $location = trim($matches[1]);
         }
 
-        // 4b. Check contact header with delimiter (| or •) in first 10 lines (e.g. "Depok, West Java | 082161043237 | ...")
+        // Periksa baris header kontak dengan karakter pemisah (| atau •) pada 10 baris pertama (misal: "Depok, West Java | 082161043237 | ...")
         if (! $location) {
             $rawLines = explode("\n", $text);
             $headerLines = array_slice($rawLines, 0, 10);
@@ -423,12 +455,14 @@ class CvParserService
                 }
                 if (str_contains($trimmedHLine, '|') || str_contains($trimmedHLine, '•')) {
                     $segments = preg_split('/[|•]/u', $trimmedHLine);
-                    foreach ($segments as $segment) {
-                        $trimmedSegment = trim($segment);
-                        foreach ($cities as $city) {
-                            if (preg_match('/\b'.preg_quote($city, '/').'\b/i', $trimmedSegment) && strlen($trimmedSegment) <= 50) {
-                                $location = $trimmedSegment;
-                                break 3;
+                    if (is_array($segments)) {
+                        foreach ($segments as $segment) {
+                            $trimmedSegment = trim($segment);
+                            foreach ($cities as $city) {
+                                if (preg_match('/\b'.preg_quote($city, '/').'\b/i', $trimmedSegment) && strlen($trimmedSegment) <= 50) {
+                                    $location = $trimmedSegment;
+                                    break 3;
+                                }
                             }
                         }
                     }
@@ -436,7 +470,7 @@ class CvParserService
             }
         }
 
-        // 4c. Scan full text for known cities if still not found
+        // Pindai keseluruhan teks untuk mencari nama kota jika belum ditemukan
         if (! $location) {
             foreach ($cities as $city) {
                 if (preg_match('/\b'.preg_quote($city, '/').'\b/i', $text)) {
@@ -446,28 +480,50 @@ class CvParserService
             }
         }
 
-        // 5. Name — scan first 15 non-empty lines; support hyphen, apostrophe, dots (S.Kom, dr.)
-        $name = $candidate->name;
-        if (empty($name) || in_array(strtolower($name), ['new candidate', 'candidate'])) {
-            $lines = array_values(array_filter(array_map('trim', explode("\n", $text))));
-            foreach (array_slice($lines, 0, 15) as $line) {
-                // Allow letters, spaces, dots, commas, hyphens, apostrophes, accented chars
-                if (
-                    preg_match("/^[a-zA-ZÀ-ÿ\s\.\,'\-]{3,60}$/u", $line)
-                    && ! preg_match('/(?:curriculum|vitae|resume|biodata|profil|profile|pengalaman|pendidikan|contact|kontak|email|phone|telepon|linkedin|github|website|address|alamat|skill|keahlian)/i', $line)
-                    && ! preg_match('/^\s*[@\d]/', $line)
-                ) {
-                    $words = preg_split('/\s+/', trim($line));
-                    if (count($words) >= 2 && count($words) <= 6) {
-                        $name = $line;
-                        break;
-                    }
+        // Ekstraksi nama — pindai 15 baris non-kosong pertama; dukung tanda hubung, petik tunggal, dan gelar (S.Kom, dr.)
+        $extractedName = null;
+        $jobTitleBlacklist = '/\b(?:developer|engineer|programmer|coder|fullstack|frontend|backend|front-end|back-end|devops|designer|specialist|manager|lead|leader|officer|staff|intern|internship|analyst|administrator|admin|architect|consultant|executive|supervisor|assistant|representative|technician|operator|creator|writer|marketing|sales|finance|accounting|recruiter|hr|human\s+resources|freelance|freelancer)\b/i';
+        $headerBlacklist = '/\b(?:summary|ringkasan|tentang\s+saya|about\s+me|overview|objective|work\s+experience|riwayat|portofolio|portfolio|personal\s+info|data\s+pribadi|informasi\s+kontak)\b/i';
+
+        $lines = array_values(array_filter(array_map('trim', explode("\n", $text))));
+        foreach (array_slice($lines, 0, 15) as $line) {
+            // Pisahkan kata CamelCase yang tergabung tanpa spasi dari PDF (misal: "SandhikaHamzah" -> "Sandhika Hamzah")
+            $normalizedLine = trim((string) preg_replace('/(?<=[a-z])(?=[A-Z])/', ' ', $line));
+
+            // Izinkan huruf, spasi, titik, koma, tanda hubung, petik tunggal, dan karakter beraksen
+            if (
+                preg_match("/^[a-zA-ZÀ-ÿ\s\.\,'\-]{3,60}$/u", $normalizedLine)
+                && ! preg_match('/(?:curriculum|vitae|resume|biodata|profil|profile|pengalaman|pendidikan|contact|kontak|email|phone|telepon|linkedin|github|website|address|alamat|skill|keahlian)/i', $normalizedLine)
+                && ! preg_match('/\b(?:halo|hello|dear|yth|kepada|selamat|terlampir|lampiran|berikut|hormat|lamaran|application|rekrutmen|recruitment|mohon|terima\s*kasih|regards|salam|subject|subjek)\b/i', $normalizedLine)
+                && ! preg_match($jobTitleBlacklist, $normalizedLine)
+                && ! preg_match($headerBlacklist, $normalizedLine)
+                && ! preg_match('/^\s*[@\d]/', $normalizedLine)
+            ) {
+                $words = preg_split('/\s+/', trim($normalizedLine));
+                if (count($words) >= 2 && count($words) <= 6) {
+                    $extractedName = $normalizedLine;
+                    break;
                 }
             }
         }
 
+        // Jika belum ditemukan dari teks baris, coba ekstraksi dari nama berkas CV
+        if (empty($extractedName) && $candidate) {
+            $extractedName = $this->extractNameFromCvFilename($candidate);
+        }
+
+        $name = ! empty($extractedName) ? $extractedName : $candidate->name;
+
+        // Pastikan nama kandidat fallback juga tidak berupa judul posisi
+        if ($name && preg_match($jobTitleBlacklist, $name) && $candidate) {
+            $nameFromDoc = $this->extractNameFromCvFilename($candidate);
+            if ($nameFromDoc) {
+                $name = $nameFromDoc;
+            }
+        }
+
         return [
-            'name' => $name,
+            'name' => self::sanitizeCandidateName($name),
             'email' => $email,
             'phone' => $phone,
             'age' => $age,
@@ -476,7 +532,75 @@ class CvParserService
     }
 
     /**
-     * Normalize raw education degree strings into standard Filament values:
+     * Mengekstrak perkiraan nama kandidat dari nama berkas CV jika nama belum ditemukan dari teks dokumen.
+     * Contoh: "4ia18-sandhika-hamzah-1794824271.pdf" -> "Sandhika Hamzah", "CV_Budi_Santoso.pdf" -> "Budi Santoso".
+     */
+    public function extractNameFromCvFilename(?Candidates $candidate): ?string
+    {
+        if (! $candidate) {
+            return null;
+        }
+
+        $cvDoc = $this->getCandidateCvDocument($candidate);
+        if (! $cvDoc || empty($cvDoc->filename)) {
+            return null;
+        }
+
+        $filename = pathinfo($cvDoc->filename, PATHINFO_FILENAME);
+        // Pecah berdasarkan pemisah umum (- _ . spasi)
+        $rawTokens = preg_split('/[_\-\.\s]+/u', $filename, -1, PREG_SPLIT_NO_EMPTY);
+        if (! is_array($rawTokens)) {
+            return null;
+        }
+
+        $nameWords = [];
+        foreach ($rawTokens as $token) {
+            $token = trim($token);
+            // Abaikan token yang mengandung angka atau karakter non-alfabet (misal: 4ia18, 2024, v2)
+            if (preg_match('/\d/', $token) || ! preg_match('/^\p{L}+$/u', $token)) {
+                continue;
+            }
+
+            // Abaikan kata generik dokumen (cv, resume, document, berkas, draft, file)
+            if (preg_match('/^(?:cv|resume|doc|docx|pdf|draft|file|berkas|biodata|surat|lamaran)$/i', $token)) {
+                continue;
+            }
+
+            if (mb_strlen($token) >= 2) {
+                $nameWords[] = $token;
+            }
+        }
+
+        if (count($nameWords) >= 2 && count($nameWords) <= 5) {
+            return implode(' ', $nameWords);
+        }
+
+        return null;
+    }
+
+    /**
+     * Membersihkan nama kandidat dari tanda kutip pembungkus, garis miring, dan karakter spasi berlebih,
+     * serta memformat setiap awal kata berhuruf kapital (Title Case).
+     */
+    public static function sanitizeCandidateName(?string $name): string
+    {
+        if (empty($name)) {
+            return '';
+        }
+
+        $name = stripslashes($name);
+        $name = (string) preg_replace('/^[\s"\'“”‘’`]+|[\s"\'“”‘’`]+$/u', '', $name);
+        $name = trim($name);
+
+        if ($name === '') {
+            return '';
+        }
+
+        return mb_convert_case(mb_strtolower($name, 'UTF-8'), MB_CASE_TITLE, 'UTF-8');
+    }
+
+    /**
+     * Menormalisasi string jenjang pendidikan ke nilai standar Filament:
      * 'SMA/SMK', 'D3', 'D4', 'S1', 'S2', 'S3'.
      */
     public static function normalizeDegree(?string $degree): string
@@ -487,37 +611,37 @@ class CvParserService
 
         $trimmed = trim($degree);
 
-        // If already matching exact enum, return immediately
+        // Jika sudah cocok dengan enum standar, langsung kembalikan nilainya
         if (in_array($trimmed, ['SMA/SMK', 'D3', 'D4', 'S1', 'S2', 'S3'], true)) {
             return $trimmed;
         }
 
-        // 1. S3 (Doctorate / Ph.D)
+        // Jenjang S3 (Doktoral / Ph.D)
         if (preg_match('/\b(S-?3|Doktoral|Doktor|Doctorate|Doctor|Ph\.?D)\b/i', $trimmed)) {
             return 'S3';
         }
 
-        // 2. S2 (Master / Magister)
+        // Jenjang S2 (Magister / Master)
         if (preg_match('/\b(S-?2|Magister|Master(?:\s+of\b|\'s)?|MBA|M\.Sc|M\.Kom|M\.T|M\.H|M\.Ag|M\.Pd|M\.Si|M\.Eng|M\.Hum|Postgraduate)\b/i', $trimmed)) {
             return 'S2';
         }
 
-        // 3. D4 (Diploma 4 / Sarjana Terapan)
+        // Jenjang D4 (Diploma 4 / Sarjana Terapan)
         if (preg_match('/\b(D-?4|DIV|D-IV|Diploma\s*4|Sarjana\s+Terapan|S\.Tr)\b/i', $trimmed)) {
             return 'D4';
         }
 
-        // 4. S1 (Bachelor / Sarjana)
+        // Jenjang S1 (Sarjana / Bachelor)
         if (preg_match('/\b(S-?1|Sarjana|Bachelor(?:\s+of\b|\'s)?|Undergraduate|B\.Sc|B\.Eng|B\.A|B\.Com|B\.Bus|S\.Kom|S\.T(?!\w)|S\.E(?!\w)|S\.Si|S\.Pd|S\.H(?!\w)|S\.Sos|S\.Psi|S\.Farm|S\.Gz|S\.IP|S\.Mn|S\.Hum|S\.Ked)\b/i', $trimmed)) {
             return 'S1';
         }
 
-        // 5. SMA/SMK (High School / Vocational / Aliyah)
+        // Jenjang SMA/SMK (Sekolah Menengah Atas / Kejuruan / Aliyah)
         if (preg_match('/\b(SMA|SMK|SMU|SLTA|Aliyah|High\s*School|Senior\s+High|Secondary\s+School|Sekolah\s+Menengah(?:\s+Atas|\s+Kejuruan)?)\b/i', $trimmed)) {
             return 'SMA/SMK';
         }
 
-        // 6. D3 (Diploma 1, 2, 3 / Associate)
+        // Jenjang D3 (Diploma 1, 2, 3 / Associate)
         if (preg_match('/\b(D-?[123]|D[I]{1,3}|Diploma(?:\s*[123])?|Associate(?:\s+Degree)?|Ahli\s*Madya|A\.Md)\b/i', $trimmed)) {
             return 'D3';
         }
@@ -526,8 +650,8 @@ class CvParserService
     }
 
     /**
-     * Parse educations from CV text.
-     * Scopes parsing to the PENDIDIKAN section when detectable, to minimise false positives.
+     * Mengekstrak riwayat pendidikan dari teks CV.
+     * Membatasi pencarian pada bagian PENDIDIKAN jika terdeteksi, untuk meminimalkan kesalahan deteksi.
      *
      * @return array<int, array{degree: string, major: ?string, institution: string}>
      */
@@ -570,8 +694,8 @@ class CvParserService
             .'|'.$institutionSuffixPattern
             .')/u';
 
-        // Guard against matching lines that belong to experience sections.
-        // NOTE: Year ranges like (2018 - 2023) are common in education and must not exclude the line.
+        // Cegah pencocokan baris yang merupakan bagian pengalaman kerja
+        // Catatan: Rentang tahun seperti (2018 - 2023) lazim ditemukan pada riwayat pendidikan dan tidak boleh diabaikan
         $experienceLinePattern = '/(?:PT\.?\s|CV\.?\s|Tbk\b|Ltd\b|Corp\b|Inc\b)/i';
 
         $educationText = $this->extractSection($text, [
@@ -632,7 +756,7 @@ class CvParserService
 
             $detectedMajor = null;
 
-            // Prioritize specific discipline major if explicitly found in context block
+            // Prioritaskan jurusan bidang studi spesifik jika secara eksplisit ditemukan dalam blok konteks
             $specificMajorPattern = '/\b(English\s+Literature|Sastra\s+Inggris|Teknik\s+Informatika|Teknik\s+Komputer|Teknik\s+Elektro|Teknik\s+Industri|Teknik\s+Sipil|Teknik\s+Mesin|Sistem\s+Informasi|Ilmu\s+Komputer|Rekayasa\s+Perangkat\s+Lunak|Manajemen\s+Informatika|Manajemen\s+Bisnis|Manajemen\s+Keuangan|Manajemen\s+SDM|Manajemen\s+Pemasaran|Ilmu\s+Komunikasi|Ilmu\s+Keperawatan|Ilmu\s+Hukum|Desain\s+Komunikasi\s+Visual|Desain\s+Grafis|Computer\s+Science|Information\s+Systems|Software\s+Engineering|Information\s+Technology|Business\s+Administration|Data\s+Science|Akuntansi|Psikologi|Kedokteran|Farmasi|Gizi|Arsitektur|Matematika|Fisika|Biologi|Kimia)\b/i';
 
             if (preg_match($specificMajorPattern, $contextBlock, $specMatch)) {
@@ -665,14 +789,14 @@ class CvParserService
     }
 
     /**
-     * Extract the text belonging to a named CV section (e.g. PENDIDIKAN, KEAHLIAN).
-     * Returns the content between the matched section header and the next recognised section header.
+     * Mengekstrak teks pada bagian tertentu dari CV (misal: PENDIDIKAN, KEAHLIAN).
+     * Mengembalikan konten teks di antara judul bagian yang cocok dan judul bagian berikutnya.
      *
      * @param  array<int, string>  $headerKeywords
      */
     protected function extractSection(string $text, array $headerKeywords): string
     {
-        // Build a pattern that matches any of the given keywords on their own line (as a section header)
+        // Bangun pola regex yang mencocokkan kata kunci header pada baris mandiri
         $keywordsPattern = implode('|', array_map('preg_quote', $headerKeywords));
         $sectionHeaderPattern = '/^[ \t]*(?:'.$keywordsPattern.')\b[ \t:]*(?:[-–—\d\s\/\(\)]+)?$/im';
 
@@ -682,7 +806,7 @@ class CvParserService
 
         $headerEnd = $headerMatch[0][1] + strlen($headerMatch[0][0]);
 
-        // Known section headers that mark the end of a section
+        // Daftar judul bagian CV yang menandai batas akhir suatu bagian
         $allHeaders = [
             'PENDIDIKAN FORMAL',
             'PENDIDIKAN',
@@ -755,7 +879,7 @@ class CvParserService
     }
 
     /**
-     * Parse experiences from CV text.
+     * Mengekstrak riwayat pengalaman kerja dari teks CV.
      *
      * @return array<int, array{company: ?string, position: ?string, start_date: ?string, end_date: ?string}>
      */
@@ -886,7 +1010,7 @@ class CvParserService
 
         $noiseWords = '/^(?:contract|fulltime|full-time|part-time|internship|magang|freelance|remote|hybrid|onsite)$/i';
 
-        // Scope to experience section when detectable
+        // Batasi pencarian pada bagian pengalaman jika terdeteksi
         $expSectionText = $this->extractSection($text, [
             'PENGALAMAN KERJA',
             'PENGALAMAN PROFESIONAL',
@@ -921,7 +1045,7 @@ class CvParserService
                 $lineWithoutDate = trim(preg_replace('/(?<!\w)[-–—]+|[-–—]+(?!\w)/u', ' ', $lineWithoutDate));
                 $lineWithoutDate = preg_replace('/\s+/', ' ', $lineWithoutDate);
 
-                // If the line without date contains an educational institution, skip (it belongs to education)
+                // Jika baris tanpa tanggal mengandung institusi pendidikan, lewati (termasuk riwayat pendidikan)
                 if (preg_match('/\b(Universitas|Institut|Politeknik|Sekolah\s+Tinggi|SMA|SMK|University|College)\b/i', $lineWithoutDate)) {
                     continue;
                 }
@@ -935,7 +1059,7 @@ class CvParserService
                 $position = null;
                 $company = null;
 
-                // Check if line itself has "Position at/di/pada/in Company"
+                // Periksa apakah baris memiliki format "Posisi at/di/pada/in Perusahaan"
                 if (preg_match('/^(.*?)\s+(?:at|di|pada|in)\s+(.*?)$/i', $lineWithoutDate, $atMatch)) {
                     $candidatePos = trim($atMatch[1]);
                     $candidateComp = trim($atMatch[2]);
@@ -945,7 +1069,7 @@ class CvParserService
                     }
                 }
 
-                // Check next line ($i + 1) for position
+                // Periksa baris berikutnya ($i + 1) untuk mendeteksi posisi pekerjaan
                 $nextLine = ($i + 1 < $totalLines) ? trim($lines[$i + 1]) : '';
                 if (preg_match($noiseWords, $nextLine)) {
                     $nextLine = ($i + 2 < $totalLines) ? trim($lines[$i + 2]) : '';
@@ -964,15 +1088,15 @@ class CvParserService
                     }
                 }
 
-                // If lineWithoutDate has content:
+                // Jika lineWithoutDate memiliki konten:
                 if (! empty($lineWithoutDate) && strlen($lineWithoutDate) >= 2) {
                     if ($nextLineIsPosition && ! $company) {
-                        // Clean location suffix like "- Cilandak, South Jakarta"
+                        // Bersihkan suffix lokasi seperti "- Cilandak, South Jakarta"
                         $cleanComp = preg_replace('/\s*[-–—|]\s*(?:Jakarta|Bekasi|Depok|Bandung|Tangerang|Bogor|Surabaya|Semarang|Medan|Padang|[A-Z][a-z]+).*$/i', '', $lineWithoutDate);
                         $cleanComp = preg_replace('/\s*\(.*?\)/', '', $cleanComp);
                         $company = ucwords(strtolower(trim($cleanComp)));
                     } else {
-                        // Check if lineWithoutDate is a known position
+                        // Periksa apakah lineWithoutDate merupakan posisi kerja yang dikenali
                         $matchedPos = null;
                         $matchedPosLen = 0;
                         foreach ($positionKeywords as $role) {
@@ -989,7 +1113,7 @@ class CvParserService
                     }
                 }
 
-                // If company still null, inspect lines above date (i - 1 down to i - 3)
+                // Jika perusahaan masih kosong, periksa baris-baris sebelum tanggal ($i - 1 hingga $i - 3)
                 if (! $company) {
                     for ($prev = $i - 1; $prev >= max(0, $i - 3); $prev--) {
                         $prevLine = trim($lines[$prev]);
@@ -1012,14 +1136,14 @@ class CvParserService
                     }
                 }
 
-                // Fallback to companyPattern on contextBlock
+                // Fallback pencarian perusahaan menggunakan regex pattern pada contextBlock
                 if (! $company && preg_match($companyPattern, $contextBlock, $compMatch)) {
                     $rawCompany = trim($compMatch[0]);
                     $rawCompany = preg_replace('/^(?:\bat\b|\bdi\b|\bpada\b|\bin\b)\s+/i', '', $rawCompany);
                     $company = ucwords(strtolower($rawCompany));
                 }
 
-                // If position still null, check contextBlock
+                // Jika posisi masih belum ditemukan, cari dari contextBlock
                 if (! $position) {
                     $posMatchLen = 0;
                     foreach ($positionKeywords as $role) {
@@ -1030,7 +1154,7 @@ class CvParserService
                     }
                 }
 
-                // Clean company name punctuation and location suffixes
+                // Bersihkan tanda baca dan suffix lokasi pada nama perusahaan
                 if ($company) {
                     $company = preg_replace('/\s*[-–—|,]\s*(?:Jakarta|Bekasi|Depok|Bandung|Tangerang|Bogor|Surabaya|Semarang|Medan|Padang|Cilandak|Sawahlunto|[A-Z][a-z]+).*$/i', '', $company);
                     $company = preg_replace('/\s+(?:Central|South|North|East|West)\s+(?:Jakarta|Java|Sumatera|Tangerang|Bogor)\b/i', '', $company);
@@ -1043,7 +1167,7 @@ class CvParserService
                     }
                 }
 
-                // Guard: Discard or ignore if company or position is an educational institution or student organization
+                // Validasi pengaman: abaikan jika perusahaan atau posisi terdeteksi sebagai institusi pendidikan atau organisasi mahasiswa
                 if ($company && preg_match('/\b(Universitas|Institut|Politeknik|Sekolah\s+Tinggi|SMA|SMK|Mahasiswa|Himpunan|BEM|DPM|Osis|Ikatan\s+Mahasiswa)\b/i', $company)) {
                     $company = null;
                 }
@@ -1093,7 +1217,7 @@ class CvParserService
     }
 
     /**
-     * Parse skills with estimated experience years from text.
+     * Mengekstrak daftar keahlian beserta estimasi tahun pengalaman dari teks.
      *
      * @return array<int, array{name: string, year_experience: int}>
      */
@@ -1177,7 +1301,7 @@ class CvParserService
     }
 
     /**
-     * Check if AI parser should be used (Gemini or OpenAI API key configured).
+     * Memeriksa apakah parser AI sebaiknya digunakan (apakah API key Gemini atau OpenAI sudah dikonfigurasi).
      */
     public function shouldUseAi(): bool
     {
@@ -1185,7 +1309,7 @@ class CvParserService
     }
 
     /**
-     * Parse document directly using Gemini Multimodal Vision API (e.g. for Canva/flattened PDF or image CVs).
+     * Memproses dokumen secara langsung menggunakan Gemini Multimodal Vision API (misal: untuk CV format gambar atau Canva/flattened PDF).
      *
      * @return array{
      *     personal_info: array{name: ?string, email: ?string, phone: ?string, age: ?int, location: ?string},
@@ -1231,7 +1355,7 @@ You are an expert HR recruiter CV parser. Extract all candidate details from thi
 Format schema:
 {
   "personal_info": {
-    "name": "Candidate Full Name",
+    "name": "Candidate Full Name (extract actual person's name, NEVER a job title like 'Fullstack Developer')",
     "email": "candidate@email.com",
     "phone": "081234567890",
     "age": 25,
@@ -1342,7 +1466,7 @@ PROMPT;
     }
 
     /**
-     * Parse CV raw text using AI (Gemini or OpenAI API) into structured JSON schema.
+     * Memproses teks mentah CV menggunakan AI (Gemini atau OpenAI API) ke dalam skema JSON terstruktur.
      *
      * @return array{
      *     personal_info: array{name: ?string, email: ?string, phone: ?string, age: ?int, location: ?string},
@@ -1353,7 +1477,7 @@ PROMPT;
      */
     public function parseWithAi(string $rawText): ?array
     {
-        // Limit input to ~8000 chars to avoid oversized prompts (covers 2-3 page CV)
+        // Batasi panjang teks maksimal ~8.000 karakter untuk mencegah prompt berukuran terlalu besar (mencakup 2-3 halaman CV)
         if (strlen($rawText) > 8000) {
             $rawText = substr($rawText, 0, 8000);
         }
@@ -1364,7 +1488,7 @@ You are an expert HR recruiter CV parser. Extract all relevant details from the 
 Format schema:
 {
   "personal_info": {
-    "name": "Candidate Full Name",
+    "name": "Candidate Full Name (extract actual person's name, NEVER a job title like 'Fullstack Developer')",
     "email": "candidate@email.com",
     "phone": "081234567890",
     "age": 27,
@@ -1408,7 +1532,7 @@ CV Text:
 PROMPT;
 
         try {
-            // Try Gemini first
+            // Coba API Gemini terlebih dahulu
             $geminiKey = config('services.gemini.api_key');
             if (! empty($geminiKey)) {
                 $configuredModel = config('services.gemini.model', 'gemini-3.1-flash-lite');
@@ -1468,7 +1592,7 @@ PROMPT;
                 }
             }
 
-            // Try OpenAI
+            // Coba API OpenAI sebagai alternatif
             $openaiKey = config('services.openai.api_key');
             if (! empty($openaiKey)) {
                 $response = Http::timeout(15)
@@ -1510,13 +1634,13 @@ PROMPT;
     }
 
     /**
-     * Decode AI JSON response, stripping markdown fences if present, and validate schema.
+     * Mendekode respons JSON dari AI, membersihkan format blok markdown jika ada, dan memvalidasi skema data.
      *
      * @return array<string, mixed>|null
      */
     protected function decodeAiJson(string $jsonText): ?array
     {
-        // Strip markdown code fences (```json ... ``` or ``` ... ```)
+        // Bersihkan pembungkus format markdown (```json ... ``` atau ``` ... ```)
         $jsonText = preg_replace('/^```(?:json)?\s*/i', '', trim($jsonText));
         $jsonText = preg_replace('/\s*```$/', '', $jsonText);
 
@@ -1531,12 +1655,12 @@ PROMPT;
             return null;
         }
 
-        // Ensure required keys exist as arrays
+        // Pastikan kunci array yang diperlukan selalu bertipe array
         $decoded['educations'] = is_array($decoded['educations'] ?? null) ? $decoded['educations'] : [];
         $decoded['experiences'] = is_array($decoded['experiences'] ?? null) ? $decoded['experiences'] : [];
         $decoded['skills'] = is_array($decoded['skills'] ?? null) ? $decoded['skills'] : [];
 
-        // Normalize education degrees to standard Filament values
+        // Normalisasi jenjang pendidikan ke nilai standar Filament
         foreach ($decoded['educations'] as &$edu) {
             if (is_array($edu)) {
                 $edu['degree'] = self::normalizeDegree($edu['degree'] ?? null);
@@ -1548,8 +1672,8 @@ PROMPT;
     }
 
     /**
-     * Extract plain text from a CandidateDocuments record.
-     * Supports PDF, DOCX, DOC, and TXT based on file extension.
+     * Mengekstrak teks polos dari rekaman CandidateDocuments.
+     * Mendukung format PDF, DOCX, DOC, dan TXT berdasarkan ekstensi berkas.
      */
     public function extractTextFromDocument(CandidateDocuments $document): string
     {
@@ -1570,12 +1694,20 @@ PROMPT;
     }
 
     /**
-     * Extract text from a PDF file using smalot/pdfparser (Pure PHP).
+     * Mengekstrak teks dari berkas PDF menggunakan library smalot/pdfparser.
      */
     public function extractFromPdf(string $absolutePath): string
     {
+        $currentMemory = ini_get('memory_limit');
+        if ((int) $currentMemory < 1024 && ! str_contains($currentMemory, '-1')) {
+            @ini_set('memory_limit', '1024M');
+        }
+
         try {
-            $parser = new PdfParser;
+            $config = new Config;
+            $config->setRetainImageContent(false);
+            $config->setDecodeMemoryLimit(50 * 1024 * 1024);
+            $parser = new PdfParser([], $config);
             $pdf = $parser->parseFile($absolutePath);
 
             return $pdf->getText();
@@ -1590,8 +1722,8 @@ PROMPT;
     }
 
     /**
-     * Extract text from a DOC/DOCX file using phpoffice/phpword.
-     * Traverses all sections, tables, headers, and footers to collect text with proper line breaks.
+     * Mengekstrak teks dari berkas DOC/DOCX menggunakan library phpoffice/phpword.
+     * Menelusuri seluruh bagian, tabel, header, dan footer untuk mengumpulkan teks dengan jeda baris yang rapi.
      */
     public function extractFromWord(string $absolutePath): string
     {
@@ -1600,15 +1732,15 @@ PROMPT;
             $lines = [];
 
             foreach ($phpWord->getSections() as $section) {
-                // Extract header text
+                // Ekstraksi teks pada bagian header
                 foreach ($section->getHeaders() as $header) {
                     $this->collectTextFromContainer($header, $lines);
                 }
 
-                // Extract body elements
+                // Ekstraksi teks pada bagian isi dokumen
                 $this->collectTextFromContainer($section, $lines);
 
-                // Extract footer text
+                // Ekstraksi teks pada bagian footer
                 foreach ($section->getFooters() as $footer) {
                     $this->collectTextFromContainer($footer, $lines);
                 }
@@ -1626,7 +1758,7 @@ PROMPT;
     }
 
     /**
-     * Recursively collect text from a PhpWord container (section, table row, cell, text run).
+     * Mengumpulkan teks secara rekursif dari kontainer PhpWord (section, table row, cell, text run).
      *
      * @param  array<int, string>  $lines
      */
@@ -1638,7 +1770,7 @@ PROMPT;
 
         foreach ($container->getElements() as $element) {
             if ($element instanceof Table) {
-                // Traverse table → rows → cells → elements
+                // Telusuri struktur tabel: baris -> sel -> elemen teks
                 foreach ($element->getRows() as $row) {
                     foreach ($row->getCells() as $cell) {
                         $this->collectTextFromContainer($cell, $lines);
@@ -1650,7 +1782,7 @@ PROMPT;
                     $lines[] = $t;
                 }
             } elseif (method_exists($element, 'getElements')) {
-                // TextRun or other container — recurse
+                // Telusuri kontainer anak (TextRun atau kontainer lainnya) secara rekursif
                 $this->collectTextFromContainer($element, $lines);
             }
         }

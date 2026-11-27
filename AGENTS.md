@@ -1,227 +1,234 @@
 <laravel-boost-guidelines>
-=== foundation rules ===
+=== aturan dasar ===
 
 # Laravel Boost Guidelines
 
-The Laravel Boost guidelines are specifically curated by Laravel maintainers for this application. These guidelines should be followed closely to ensure the best experience when building Laravel applications.
+Panduan Laravel Boost ini disusun khusus oleh tim pengembang Laravel untuk aplikasi ini. Ikuti panduan ini dengan saksama untuk memastikan praktik terbaik dalam pengembangan aplikasi Laravel.
 
-## Foundational Context
+## Konteks Dasar
 
-This application is a Laravel application running on PHP 8.3. You are an expert with the Laravel ecosystem. Always use the APIs that match the installed major version of each package — do not assume a version.
+Aplikasi ini adalah aplikasi Laravel yang berjalan di PHP 8.3. Anda adalah ahli dalam ekosistem Laravel. Selalu gunakan API yang sesuai dengan versi mayor terpasang dari setiap paket — jangan berasumsi mengenai versinya.
 
-Before relying on a package's API, confirm its installed version:
-- PHP packages: run `composer show --direct` to list direct dependencies with versions, or `composer show <vendor/package>` for a single package.
-- JS packages: check `package.json` for the installed versions.
+Sebelum menggunakan API suatu paket, pastikan versinya yang terpasang:
+- Paket PHP: jalankan `composer show --direct` untuk melihat dependensi langsung beserta versinya, atau `composer show <vendor/package>` untuk satu paket tertentu.
+- Paket JS: periksa `package.json` untuk melihat versi yang terpasang.
 
-## Conventions
+## Konvensi
 
-- You must follow all existing code conventions used in this application. When creating or editing a file, check sibling files for the correct structure, approach, and naming.
-- Use descriptive names for variables and methods. For example, `isRegisteredForDiscounts`, not `discount()`.
-- Check for existing components to reuse before writing a new one.
+- Anda wajib mematuhi seluruh konvensi kode yang ada pada aplikasi ini. Saat membuat atau menyunting berkas, periksa berkas di sekitarnya untuk melihat struktur, pendekatan, dan penamaan yang sesuai.
+- Gunakan nama yang deskriptif untuk variabel dan metode. Contoh: `isRegisteredForDiscounts`, bukan `discount()`.
+- Periksa komponen yang sudah ada untuk digunakan kembali sebelum membuat komponen baru.
 
-## Verification Scripts
+## Skrip Verifikasi
 
-- Do not create verification scripts or tinker when tests cover that functionality and prove they work. Unit and feature tests are more important.
+- Jangan membuat skrip verifikasi mandiri atau menggunakan tinker jika pengujian otomatis sudah mencakup fungsi tersebut dan membuktikannya bekerja. Pengujian unit dan fitur lebih diutamakan.
 
-## Application Structure & Architecture
+## Struktur & Arsitektur Aplikasi
 
-- Stick to existing directory structure; don't create new base folders without approval.
-- Do not change the application's dependencies without approval.
+- Patuhi struktur direktori yang ada; jangan membuat folder dasar baru tanpa persetujuan.
+- Jangan mengubah dependensi aplikasi tanpa persetujuan.
 
-## Frontend Bundling
+## Bundling Frontend
 
-- If the user doesn't see a frontend change reflected in the UI, it could mean they need to run `npm run build`, `npm run dev`, or `composer run dev`. Ask them.
+- Jika pengguna tidak melihat perubahan tampilan pada antarmuka, beri tahu mereka untuk menjalankan `npm run build`, `npm run dev`, atau `composer run dev`.
 
-## Documentation Files
+## Berkas Dokumentasi
 
-- You must only create documentation files if explicitly requested by the user.
+- Anda hanya boleh membuat berkas dokumentasi jika diminta secara eksplisit oleh pengguna.
 
-## Replies
+## Gaya Komunikasi
 
-- Be concise in your explanations - focus on what's important rather than explaining obvious details.
+- Berikan penjelasan yang ringkas dan fokus pada hal penting daripada menjelaskan detail yang sudah jelas.
 
-=== boost rules ===
+=== aturan boost ===
 
 # Laravel Boost
 
-## Project Rules
+## Aturan Proyek
 
-- This project contains committed, area-grouped rules in `.ai/rules` when that directory exists (settled decisions, non-obvious traps, standing constraints). Framework and package guidelines that only apply to specific paths (testing, frontend, components) also live there, under `.ai/rules/boost` — this is not just recorded decisions, it is load-bearing guidance you have not seen inline. Before you enter plan mode or create/edit any file, you MUST first: open @.ai/rules/index.md (it maps file globs to rule files), read every rule file whose globs cover the path(s) in scope, and run `grep -rin 'keyword' .ai/rules` to catch what a path match alone misses. Do not write code until you have read and are following every matching rule. If `.ai/rules` does not exist, continue without it.
+- Proyek ini berisi aturan yang dikelompokkan per area pada `.ai/rules` jika direktori tersebut ada. Panduan framework dan paket yang hanya berlaku untuk path tertentu juga berada di sana di bawah `.ai/rules/boost`. Sebelum masuk ke mode rencana atau membuat/mengedit berkas, Anda WAJIB membuka `@.ai/rules/index.md`, membaca aturan yang relevan, dan menjalankan pencarian jika diperlukan. Jika `.ai/rules` belum ada, lanjutkan tanpa direktori tersebut.
 
 ## Artisan
 
-- Run Artisan commands directly via the command line (e.g., `php artisan route:list`). Use `php artisan list` to discover available commands and `php artisan [command] --help` to check parameters.
-- Inspect routes with `php artisan route:list`. Filter with: `--method=GET`, `--name=users`, `--path=api`, `--except-vendor`, `--only-vendor`.
-- Read configuration values using dot notation: `php artisan config:show app.name`, `php artisan config:show database.default`. Or read config files directly from the `config/` directory.
+- Jalankan perintah Artisan langsung melalui baris perintah (contoh: `php artisan route:list`). Gunakan `php artisan list` untuk melihat perintah yang tersedia dan `php artisan [command] --help` untuk memeriksa parameter.
+- Periksa rute dengan `php artisan route:list`. Filter menggunakan: `--method=GET`, `--name=users`, `--path=api`, `--except-vendor`, `--only-vendor`.
+- Baca nilai konfigurasi menggunakan notasi titik: `php artisan config:show app.name`, `php artisan config:show database.default`. Atau baca langsung berkas konfigurasi dari folder `config/`.
 
 ## Tinker
 
-- Execute PHP in app context for debugging and testing code. Do not create models without user approval, prefer tests with factories instead. Prefer existing Artisan commands over custom tinker code.
-- Always use single quotes to prevent shell expansion: `php artisan tinker --execute 'Your::code();'`
-  - Double quotes for PHP strings inside: `php artisan tinker --execute 'User::where("active", true)->count();'`
+- Jalankan kode PHP dalam konteks aplikasi untuk debugging. Jangan membuat data model baru tanpa persetujuan pengguna; lebih utamakan pengujian dengan factory. Utamakan perintah Artisan yang ada daripada kode kustom di tinker.
+- Selalu gunakan tanda petik tunggal untuk mencegah ekspansi shell: `php artisan tinker --execute 'Your::code();'`
+  - Gunakan petik ganda untuk string PHP di dalamnya: `php artisan tinker --execute 'User::where("active", true)->count();'`
 
 === php rules ===
 
 # PHP
 
-- Always use curly braces for control structures, even for single-line bodies.
-- Use PHP 8 constructor property promotion: `public function __construct(public GitHub $github) { }`. Do not leave empty zero-parameter `__construct()` methods unless the constructor is private.
-- Use explicit return type declarations and type hints for all method parameters: `function isAccessible(User $user, ?string $path = null): bool`
-- Use TitleCase for Enum keys: `FavoritePerson`, `BestLake`, `Monthly`.
-- Prefer PHPDoc blocks over inline comments. Only add inline comments for exceptionally complex logic.
-- Use array shape type definitions in PHPDoc blocks.
+- Selalu gunakan kurung kurawal untuk struktur kendali (if, else, for, foreach), bahkan untuk satu baris pernyataan.
+- Gunakan constructor property promotion PHP 8: `public function __construct(public GitHub $github) { }`. Jangan tinggalkan constructor kosong tanpa parameter kecuali bertipe private.
+- Gunakan deklarasi return type yang eksplisit dan type hints untuk semua parameter metode: `function isAccessible(User $user, ?string $path = null): bool`
+- Gunakan TitleCase untuk kunci Enum: `FavoritePerson`, `BestLake`, `Monthly`.
+- Utamakan blok PHPDoc daripada komentar inline. Hanya tambahkan komentar inline untuk logika yang sangat kompleks.
+- Gunakan definisi tipe array shape pada blok PHPDoc.
 
-=== deployments rules ===
+=== aturan deployment ===
 
 # Deployment
 
-- Laravel can be deployed using [Laravel Cloud](https://cloud.laravel.com/), which is the fastest way to deploy and scale production Laravel applications.
+- Laravel dapat di-deploy menggunakan Laravel Cloud atau hosting yang mendukung lingkungan PHP 8.3+.
 
-=== tests rules ===
+=== aturan pengujian ===
 
-# Test Enforcement
+# Penegakan Pengujian
 
-- Every change must be programmatically tested. Write a new test or update an existing test, then run the affected tests to make sure they pass.
-- Run the minimum number of tests needed to ensure code quality and speed. Use `php artisan test --compact` with a specific filename or filter.
+- Setiap perubahan harus diuji secara terprogram. Tulis pengujian baru atau perbarui pengujian yang sudah ada, lalu jalankan untuk memastikan semua pengujian lulus.
+- Jalankan pengujian seminimal mungkin yang diperlukan untuk menjaga kecepatan dan kualitas. Gunakan `php artisan test --compact` dengan nama berkas atau filter tertentu.
 
-=== laravel/core rules ===
+=== aturan inti laravel ===
 
-# Do Things the Laravel Way
+# Praktik Standar Laravel
 
-- Use `php artisan make:` commands to create new files (i.e. migrations, controllers, models, etc.). You can list available Artisan commands using `php artisan list` and check their parameters with `php artisan [command] --help`.
-- If you're creating a generic PHP class, use `php artisan make:class`.
-- Pass `--no-interaction` to all Artisan commands to ensure they work without user input. You should also pass the correct `--options` to ensure correct behavior.
+- Gunakan perintah `php artisan make:` untuk membuat berkas baru (migrasi, controller, model, dll.).
+- Jika membuat kelas PHP umum, gunakan `php artisan make:class`.
+- Berikan flag `--no-interaction` pada semua perintah Artisan agar berjalan tanpa meminta input pengguna.
 
-### Model Creation
+### Pembuatan Model
 
-- When creating new models, create useful factories and seeders for them too. Ask the user if they need any other things, using `php artisan make:model --help` to check the available options.
+- Saat membuat model baru, buat juga factory dan seeder yang bermanfaat. Tanyakan pengguna jika membutuhkan opsi lain dengan memeriksa `php artisan make:model --help`.
 
-## APIs & Eloquent Resources
+## API & Eloquent Resources
 
-- For APIs, default to using Eloquent API Resources and API versioning unless existing API routes do not, then you should follow existing application convention.
+- Untuk API, utamakan penggunaan Eloquent API Resources dan versioning rute API kecuali rute yang ada belum menggunakannya.
 
-## URL Generation
+## Pembuatan URL
 
-- When generating links to other pages, prefer named routes and the `route()` function.
+- Saat membuat tautan ke halaman lain, utamakan rute bernama (named routes) dan fungsi helper `route()`.
 
-## Testing
+## Pengujian
 
-- When creating models for tests, use the factories for the models. Check if the factory has custom states that can be used before manually setting up the model.
-- Faker: Use methods such as `$this->faker->word()` or `fake()->randomDigit()`. Follow existing conventions whether to use `$this->faker` or `fake()`.
-- When creating tests, make use of `php artisan make:test [options] {name}` to create a feature test, and pass `--unit` to create a unit test. Most tests should be feature tests.
+- Saat membuat model untuk pengujian, gunakan factory model tersebut. Periksa apakah factory memiliki state kustom sebelum mengatur model secara manual.
+- Faker: Gunakan metode seperti `$this->faker->word()` atau `fake()->randomDigit()`. Ikuti konvensi yang sudah ada.
+- Saat membuat test, gunakan `php artisan make:test [options] {name}` untuk membuat feature test, dan sertakan `--unit` untuk unit test. Sebagian besar test harus berupa feature test.
 
-## Vite Error
+## Kendala Vite
 
-- If you receive an "Illuminate\Foundation\ViteException: Unable to locate file in Vite manifest" error, you can run `npm run build` or ask the user to run `npm run dev` or `composer run dev`.
+- Jika muncul galat "Illuminate\Foundation\ViteException: Unable to locate file in Vite manifest", jalankan `npm run build` atau minta pengguna menjalankan `npm run dev` / `composer run dev`.
 
-=== pint/core rules ===
+=== aturan pint ===
 
-# Laravel Pint Code Formatter
+# Formatter Kode Laravel Pint
 
-- If you have modified any PHP files, you must run `vendor/bin/pint --dirty --format agent` before finalizing changes to ensure your code matches the project's expected style.
-- Do not run `vendor/bin/pint --test --format agent`, simply run `vendor/bin/pint --format agent` to fix any formatting issues.
+- Jika Anda mengubah berkas PHP, Anda wajib menjalankan `vendor/bin/pint --dirty --format agent` sebelum menyelesaikan perubahan untuk memastikan kode sesuai dengan gaya standar proyek.
+- Jangan jalankan `vendor/bin/pint --test --format agent`, cukup jalankan `vendor/bin/pint --format agent` untuk memperbaiki gaya kode secara otomatis.
 
-=== pest/core rules ===
+=== aturan pest ===
 
 ## Pest
 
-- This project uses Pest for testing. Create tests: `php artisan make:test --pest {name}`.
-- The `{name}` argument should not include the test suite directory. Use `php artisan make:test --pest SomeFeatureTest` instead of `php artisan make:test --pest Feature/SomeFeatureTest`.
-- Run tests: `php artisan test --compact` or filter: `php artisan test --compact --filter=testName`.
-- Do NOT delete tests without approval.
+- Proyek ini menggunakan Pest untuk pengujian. Buat pengujian: `php artisan make:test --pest {name}`.
+- Argumen `{name}` tidak perlu menyertakan direktori test suite. Gunakan `php artisan make:test --pest SomeFeatureTest`, bukan `Feature/SomeFeatureTest`.
+- Jalankan pengujian: `php artisan test --compact` atau dengan filter: `php artisan test --compact --filter=testName`.
+- JANGAN menghapus test yang sudah ada tanpa persetujuan pengguna.
 
 </laravel-boost-guidelines>
 
 ---
 
-## Project Overview
+## Gambaran Umum Proyek
 
-Integrated Recruitment System for Danpac. Laravel 13 + Filament v5 admin panel, SQLite database, Tailwind CSS v4, PHP 8.3.
+Integrated Recruitment System untuk Danpac. Laravel 13 + Filament v5 admin panel, database lokal MySQL + SQLite in-memory untuk pengujian, Tailwind CSS v4, PHP 8.3.
 
-## Tech Stack (verified)
+## Tech Stack (Terverifikasi)
 
-| Layer | Version | Notes |
-|-------|---------|-------|
-| PHP | 8.3+ | |
-| Laravel | 13.x | |
-| Filament | 5.x | Admin panel at `/admin` |
-| Tailwind CSS | 4.x | Uses `@tailwindcss/vite` plugin, not PostCSS |
-| Vite | 8.x | `laravel-vite-plugin` v3.1+ |
-| Pest | 4.x | Feature and unit test suites |
-| Pint | 1.27 | Code formatter |
+| Lapisan | Versi | Catatan |
+|---|---|---|
+| PHP | 8.3.13 | ZTS VC19 x64 CLI |
+| Laravel | 13.26.1 | Framework backend inti |
+| Filament | 5.7.6 | Panel admin pada root path `/` |
+| Tailwind CSS | 4.3.3 | Menggunakan plugin `@tailwindcss/vite`, bukan PostCSS |
+| Vite | 8.2.1 | `laravel-vite-plugin` v3.2.0 |
+| Basis Data | MySQL / SQLite | MySQL lokal (`integrated_recruitment_system`), SQLite in-memory untuk Pest |
+| Pest | 4.7.8 | Test suite pengujian fitur & unit (`pest-plugin-laravel` v4.1.0) |
+| Pint | 1.30.5 | Formatter kode (standar PSR-12 / Laravel) |
 
-## Key Documentation Files
+## Berkas Dokumentasi Utama
 
-- `docs/PRD.md`: Product Requirement Document for recruitment system & automated CV scoring.
-- `docs/TECH_SPEC.md`: Technical Architecture & Database Schema mapping for CV scoring & API ingestion.
+- `docs/TECH_STACK.md`: Dokumen acuan resmi arsitektur teknologi, paket terverifikasi, dan standar konvensi.
+- `docs/PRD.md`: Product Requirement Document untuk sistem rekrutmen & skoring CV otomatis.
+- `docs/TECH_SPEC.md`: Arsitektur teknis & pemetaan skema basis data untuk skoring CV & ingesti API.
 
-## Commands
+## Perintah Utama
 
 ```bash
-# Dev server (runs Vite only)
-npm run dev
+# Menjalankan server pengembangan (Vite, queue listener, dan server sekaligus)
+composer run dev
 
-# Build frontend assets
+# Kompilasi aset frontend
 npm run build
 
-# Run tests
+# Menjalankan pengujian
 php artisan test --compact
 php artisan test --compact --filter=testName
 
-# Format PHP after edits (REQUIRED)
+# Format PHP setelah pengeditan (WAJIB)
 vendor/bin/pint --dirty --format agent
 
-# Create new model with factory, migration, seeder
+# Membuat model baru beserta factory, migration, dan seeder
 php artisan make:model ModelName -mfs --no-interaction
 
-# Create Pest test
+# Membuat test Pest baru
 php artisan make:test --pest SomeFeatureTest --no-interaction
 
-# Sync users from Mekari Talenta API
+# Sinkronisasi data pengguna dari Mekari Talenta API
 php artisan app:fetch-user-talenta
+
+# Tarik email lamaran kerja melalui IMAP
+php artisan app:fetch-imap-applications
 ```
 
-## Repo-Specific Conventions
+## Konvensi Khusus Repositori
 
-### Model Attributes (PHP 8 style)
-Models use **PHP 8 attributes** for fillable/hidden properties — not `$fillable` / `$hidden` arrays:
+### Atribut Model (Gaya PHP 8)
+Model menggunakan **PHP 8 attributes** untuk properti fillable/hidden — bukan array properti klasik `$fillable` / `$hidden`:
 ```php
 #[Fillable(['name', 'email'])]
 #[Hidden(['password', 'remember_token'])]
 ```
 
-### Model Naming
-Models are **plural** (e.g., `Candidates`, `Departments`, `JobVacancies`, `JobCriterias`, `Applications`, `ApplicationScores`, `ApplicationScoreDetails`, `ApplicationHistories`, `Skills`, `CandidateSkills`). This deviates from Laravel's default singular convention.
+### Penamaan Model
+Nama model berbentuk **Jamak (Plural)** (contoh: `Candidates`, `Departments`, `JobVacancies`, `JobCriterias`, `Applications`, `ApplicationScores`, `ApplicationScoreDetails`, `ApplicationHistories`, `Skills`, `CandidateSkills`). Hal ini berbeda dengan konvensi tunggal bawaan Laravel.
 
-### Database
-- Default & test connection: **SQLite** (`DB_CONNECTION=sqlite`)
-- All custom FKs use `onDelete('cascade')`
-- `RefreshDatabase` is **commented out** in `tests/Pest.php` — tests run against a persistent SQLite DB
+### Basis Data
+- Koneksi pengembangan lokal: **MySQL** (`DB_CONNECTION=mysql`, database: `integrated_recruitment_system`)
+- Koneksi pengujian: **SQLite In-Memory** (`:memory:` via `phpunit.xml`)
+- Seluruh Foreign Key kustom wajib menyertakan `onDelete('cascade')`
 
-### Database Schema for Recruitment & Scoring Engine
+### Skema Basis Data Rekrutmen & Mesin Skoring
 - Lowongan & Kriteria: `job_vacancies`, `job_criterias`
-- Master Skills & Candidate Skills: `skills`, `candidate_skills`
-- Lamaran & Scoring: `applications`, `application_scores`, `application_score_details`, `application_histories`
+- Master Skills & Keahlian Kandidat: `skills`, `candidate_skills`
+- Lamaran & Skoring: `applications`, `application_scores`, `application_score_details`, `application_histories`
 
 ### Frontend
-- Tailwind v4 with `@tailwindcss/vite` plugin (NOT PostCSS-based)
-- Font: **Instrument Sans** via Bunny Fonts (configured in `vite.config.js`)
-- No JS framework (no Vue, React, Livewire)
-- JS entry point: `resources/js/app.js`
+- Tailwind v4 dengan plugin `@tailwindcss/vite` (bukan berbasis PostCSS)
+- Font: **Instrument Sans** via Bunny Fonts (dikonfigurasi pada `vite.config.js`)
+- Tanpa framework JS tambahan (tanpa Vue, React, Livewire eksternal)
+- Berkas entri JS: `resources/js/app.js`
 
-### Filament Admin Panel
-- Panel path: `/admin`
-- Brand logo: `public/img/danpac_logo.png`
-- Primary color: Blue, Font: Poppins
+### Panel Admin Filament
+- Path panel: `/` (Root domain/path yang dikonfigurasi pada `AdminPanelProvider.php`)
+- Tema: Tema kustom Tailwind via Vite (`resources/css/filament/admin/theme.css`)
+- Logo brand: `public/img/danpac_logo.png` (tinggi: `3.75rem`)
+- Warna primer: Blue, Font: Poppins
 
-### External Integration
-- `ApiRequestController` fetches employee data from **Mekari Talenta API** using HMAC-SHA256 auth
-- Artisan command `app:fetch-user-talenta` triggers the sync
+### Integrasi Eksternal
+- `ApiRequestController` mengambil data karyawan dari **Mekari Talenta API** menggunakan autentikasi HMAC-SHA256
+- Perintah Artisan `app:fetch-user-talenta` memicu sinkronisasi tersebut
+- `ImapIngestionService` menarik email lamaran dari server IMAP Danpac Pharma
 
-### Testing
-- Pest v4 syntax with `test()` closures and `expect()` assertions
-- Run tests with: `php artisan test --compact`
+### Pengujian
+- Menggunakan sintaks Pest v4 dengan closure `test()` dan asersi `expect()`
+- Jalankan test dengan: `php artisan test --compact`
 
-### Code Style
-- 4-space indent, LF line endings (`.editorconfig`)
-- PHP files must be formatted with Pint after any modification: `vendor/bin/pint --dirty --format agent`
+### Gaya Penulisan Kode
+- Indentasi 4 spasi, LF line endings (`.editorconfig`)
+- Berkas PHP wajib diformat menggunakan Pint setelah modifikasi: `vendor/bin/pint --dirty --format agent`

@@ -17,6 +17,10 @@ class CreateApplications extends CreateRecord
 
     protected function mutateFormDataBeforeCreate(array $data): array
     {
+        if (empty($data['source'])) {
+            $data['source'] = 'Direct';
+        }
+
         if (isset($data['cv_file'])) {
             $cvFilePath = is_array($data['cv_file']) ? array_values($data['cv_file'])[0] ?? null : $data['cv_file'];
 

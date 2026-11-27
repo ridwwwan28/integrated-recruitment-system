@@ -10,6 +10,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 #[Fillable([
     'message_id',
     'message_uid',
+    'account',
+    'folder',
     'sender',
     'subject',
     'candidate_email',

@@ -25,10 +25,10 @@ class EditCandidates extends EditRecord
     {
         return [
             Action::make('parseCv')
-                ->label('Parse / Ekstrak Ulang CV')
-                ->icon(Heroicon::OutlinedSparkles)
+                ->label('Parse Ulang CV')
+                ->icon(Heroicon::OutlinedListBullet)
                 ->color('warning')
-                ->modalHeading('Preview Data Hasil Ekstraksi CV')
+                ->modalHeading('Preview Data Hasil Parse CV')
                 ->modalDescription('Data berikut akan digunakan untuk memperbarui profil kandidat. Tinjau sebelum menyimpan.')
                 ->modalSubmitActionLabel('Simpan ke Database')
                 ->modalCancelActionLabel('Batal')
@@ -147,7 +147,7 @@ class EditCandidates extends EditRecord
             $cvFilePath = is_array($data['cv_file']) ? array_values($data['cv_file'])[0] ?? null : $data['cv_file'];
 
             if ($cvFilePath && str_starts_with($cvFilePath, 'livewire-tmp/')) {
-                $newPath = 'cvs/'.basename($cvFilePath);
+                $newPath = 'cvs/' . basename($cvFilePath);
                 if (Storage::disk('local')->exists($cvFilePath)) {
                     Storage::disk('local')->move($cvFilePath, $newPath);
                 }

@@ -19,46 +19,136 @@ use ZipArchive;
 class ImapIngestionService
 {
     /**
-     * Connect to IMAP, fetch unread recruitment emails, and ingest applications.
+     * Menghubungkan ke server IMAP, mengambil email lamaran yang belum dibaca dari satu atau beberapa folder, dan memproses data lamaran kandidat.
      *
-     * @return array{total_checked: int, created_count: int, skipped_count: int, failed_count: int}
+     * @param  string|array<int, string>|null  $folderNames
+     * @return array{total_checked: int, created_count: int, skipped_count: int, failed_count: int, folders_checked: array<string, int>}
      */
-    public function fetchAndIngest(int $limit = 50, bool $onlyUnseen = true, bool $dryRun = false): array
-    {
+    public function fetchAndIngest(
+        int $limit = 50,
+        bool $onlyUnseen = true,
+        bool $dryRun = false,
+        ?string $accountName = null,
+        string|array|null $folderNames = null
+    ): array {
         $stats = [
             'total_checked' => 0,
             'created_count' => 0,
             'skipped_count' => 0,
             'failed_count' => 0,
+            'folders_checked' => [],
         ];
 
+        $targetAccount = $accountName ?: config('imap.default', 'recruitment');
+
+        if ($folderNames === null) {
+            $rawFolders = config("imap.accounts.{$targetAccount}.folders")
+                ?? config("imap.accounts.{$targetAccount}.folder", 'INBOX');
+            $targetFolders = is_array($rawFolders) ? $rawFolders : explode(',', (string) $rawFolders);
+        } else {
+            $targetFolders = is_array($folderNames) ? $folderNames : explode(',', $folderNames);
+        }
+
+        $targetFolders = array_values(array_filter(array_map('trim', $targetFolders)));
+        if (empty($targetFolders)) {
+            $targetFolders = ['INBOX'];
+        }
+
         try {
-            $client = Client::account(config('imap.default', 'default'));
+            $client = Client::account($targetAccount);
             $client->connect();
 
-            $inbox = $client->getFolder('INBOX');
-            $query = $inbox->query();
+            foreach ($targetFolders as $folderName) {
+                try {
+                    $folder = $client->getFolder($folderName);
+                    if (! $folder) {
+                        Log::warning("ImapIngestionService: Folder '{$folderName}' not found on account '{$targetAccount}'.");
 
-            if ($onlyUnseen) {
-                $query->whereUnseen();
-            } else {
-                $query->whereAll();
-            }
+                        continue;
+                    }
 
-            if ($limit > 0) {
-                $query->limit($limit);
-            }
+                    $chunkSize = 10;
+                    $targetLimit = $limit > 0 ? $limit : PHP_INT_MAX;
 
-            $messages = $query->get();
-            $stats['total_checked'] = count($messages);
+                    $query = $folder->query();
+                    if ($onlyUnseen) {
+                        $query->whereUnseen();
+                    } else {
+                        $query->whereAll();
+                    }
 
-            foreach ($messages as $message) {
-                $this->processMessage($message, $stats, $dryRun);
+                    // Ambil daftar integer UID pesan dari server IMAP secara ringan (tanpa download body)
+                    $availableUids = $query->search();
+                    $totalFound = $availableUids->count();
+
+                    if ($totalFound === 0) {
+                        $stats['folders_checked'][$folderName] = 0;
+
+                        continue;
+                    }
+
+                    // Saring UID yang sudah pernah dicatat di database untuk akun dan folder ini
+                    $alreadyProcessedUids = EmailIngestionLogs::query()
+                        ->where(function ($q) use ($targetAccount, $folderName) {
+                            $q->where(function ($sub) use ($targetAccount, $folderName) {
+                                $sub->where('account', $targetAccount)
+                                    ->where('folder', $folderName);
+                            })->orWhere(function ($sub) {
+                                $sub->whereNull('account')
+                                    ->whereNull('folder');
+                            });
+                        })
+                        ->whereIn('message_uid', $availableUids->all())
+                        ->pluck('message_uid')
+                        ->map(fn ($uid) => (int) $uid)
+                        ->all();
+
+                    $alreadyProcessedLookup = array_flip($alreadyProcessedUids);
+
+                    // Hanya proses UID yang belum ada di database
+                    $pendingUids = $availableUids->filter(function ($uid) use ($alreadyProcessedLookup) {
+                        return ! isset($alreadyProcessedLookup[(int) $uid]);
+                    })->values();
+
+                    if ($targetLimit < PHP_INT_MAX) {
+                        $pendingUids = $pendingUids->take($targetLimit);
+                    }
+
+                    $stats['total_checked'] += $pendingUids->count();
+                    $stats['folders_checked'][$folderName] = ($stats['folders_checked'][$folderName] ?? 0) + $pendingUids->count();
+
+                    if ($pendingUids->isEmpty()) {
+                        continue;
+                    }
+
+                    // Ambil pesan-pesan baru secara bertahap (chunk 10) menggunakan whereUidIn
+                    foreach ($pendingUids->chunk($chunkSize) as $uidChunk) {
+                        $chunkQuery = $folder->query()->whereUidIn($uidChunk->all());
+                        $messages = $chunkQuery->get();
+
+                        foreach ($messages as $message) {
+                            $this->processMessage($message, $stats, $dryRun, $targetAccount, $folderName);
+                            gc_collect_cycles();
+                        }
+
+                        unset($messages);
+                        gc_collect_cycles();
+                    }
+                } catch (\Throwable $folderException) {
+                    Log::error("ImapIngestionService: Error processing folder '{$folderName}' on account '{$targetAccount}': ".$folderException->getMessage(), [
+                        'account' => $targetAccount,
+                        'folder' => $folderName,
+                        'trace' => $folderException->getTraceAsString(),
+                    ]);
+                    $stats['failed_count']++;
+                }
             }
 
             $client->disconnect();
         } catch (\Throwable $e) {
-            Log::error('ImapIngestionService: Connection or fetching error: '.$e->getMessage(), [
+            Log::error('ImapIngestionService: Connection error: '.$e->getMessage(), [
+                'account' => $targetAccount,
+                'folders' => $targetFolders,
                 'trace' => $e->getTraceAsString(),
             ]);
             $stats['failed_count']++;
@@ -68,29 +158,43 @@ class ImapIngestionService
     }
 
     /**
-     * Process a single IMAP message.
+     * Menandai pesan sebagai sudah dibaca (Seen) hanya jika konfigurasi mark_as_seen diaktifkan.
+     */
+    public function markAsSeenIfConfigured(Message $message): void
+    {
+        if (config('imap.options.mark_as_seen', false)) {
+            try {
+                $message->setFlag(['Seen']);
+            } catch (\Throwable $e) {
+                Log::warning('ImapIngestionService: Gagal menyetel flag Seen pada email: '.$e->getMessage());
+            }
+        }
+    }
+
+    /**
+     * Memproses satu pesan email IMAP menjadi data pelamar dan berkas CV.
      *
      * @param  array{total_checked: int, created_count: int, skipped_count: int, failed_count: int}  $stats
      */
-    public function processMessage(Message $message, array &$stats, bool $dryRun = false): void
+    public function processMessage(Message $message, array &$stats, bool $dryRun = false, ?string $account = null, ?string $folderName = null): void
     {
         $messageId = $this->resolveMessageId($message);
         $subject = (string) $message->getSubject();
         $senderList = $message->getFrom();
         $sender = ! empty($senderList) ? ($senderList[0]->mail ?? '') : '';
 
-        // 1. Idempotency check: if this message was already successfully processed, skip
+        // Pemeriksaan idempoten: lewati jika pesan ini sudah berhasil diproses sebelumnya atau sudah memiliki lamaran terkait
         $existingLog = EmailIngestionLogs::where('message_id', $messageId)->first();
-        if ($existingLog && $existingLog->status === 'success') {
+        if ($existingLog && ($existingLog->status === 'success' || $existingLog->application_id !== null)) {
             if (! $dryRun) {
-                $message->setFlag(['Seen']);
+                $this->markAsSeenIfConfigured($message);
             }
             $stats['skipped_count']++;
 
             return;
         }
 
-        // 2. Parse candidate details from email
+        // Ekstrak data kandidat dari isi dan header email
         $candidateData = $this->parseEmailMessage($message);
         if (empty($candidateData['candidate_email'])) {
             if (! $dryRun) {
@@ -98,26 +202,58 @@ class ImapIngestionService
                     ['message_id' => $messageId],
                     [
                         'message_uid' => $message->getUid(),
+                        'account' => $account,
+                        'folder' => $folderName,
                         'sender' => $sender,
                         'subject' => $subject,
                         'status' => 'skipped',
                         'reason' => 'Could not determine a valid candidate email address.',
                     ]
                 );
-                $message->setFlag(['Seen']);
+                $this->markAsSeenIfConfigured($message);
             }
             $stats['skipped_count']++;
 
             return;
         }
 
-        // 3. Extract CV attachment (if present)
+        // Abaikan pengajuan formulir website tanpa posisi spesifik atau dengan posisi placeholder (misal: NONE, N/A, -)
+        if ($candidateData['source'] === 'Website') {
+            $rawPosition = trim((string) ($candidateData['job_title'] ?? ''));
+            $isInvalidPosition = $rawPosition === ''
+                || (bool) preg_match('/^(?:none|n\/?a|-+|tidak\s*ada|belum\s*ada)$/i', $rawPosition);
+
+            if ($isInvalidPosition) {
+                if (! $dryRun) {
+                    EmailIngestionLogs::updateOrCreate(
+                        ['message_id' => $messageId],
+                        [
+                            'message_uid' => $message->getUid(),
+                            'account' => $account,
+                            'folder' => $folderName,
+                            'sender' => $sender,
+                            'subject' => $subject,
+                            'candidate_email' => $candidateData['candidate_email'],
+                            'status' => 'skipped',
+                            'reason' => 'Website submission skipped: Position is invalid or empty ('.($rawPosition ?: 'empty').').',
+                        ]
+                    );
+                    $this->markAsSeenIfConfigured($message);
+                }
+                $stats['skipped_count']++;
+
+                return;
+            }
+        }
+
+        // Ekstrak berkas lampiran CV (jika ada)
         $cvAttachment = $this->extractCvAttachment($message);
 
-        // Check if this is a legitimate recruitment application
-        $isRecruitment = $candidateData['source'] === 'Email / Jobstreet'
+        // Validasi apakah email ini merupakan lamaran rekrutmen yang sah
+        $isRecruitment = in_array($candidateData['source'], ['Jobstreet', 'Website', 'LinkedIn', 'Glints'], true)
             || $cvAttachment !== null
-            || preg_match('/(?:lamaran|melamar|apply|recruitment|rekrutmen|cv|curriculum\s+vitae|resume)\b/i', $subject);
+            || ! empty($candidateData['job_title'])
+            || preg_match('/(?:lamaran|lowongan|melamar|apply|recruitment|rekrutmen|cv|curriculum\s+vitae|resume|career\s+submission)\b/i', $subject);
 
         if (! $isRecruitment) {
             if (! $dryRun) {
@@ -125,13 +261,15 @@ class ImapIngestionService
                     ['message_id' => $messageId],
                     [
                         'message_uid' => $message->getUid(),
+                        'account' => $account,
+                        'folder' => $folderName,
                         'sender' => $sender,
                         'subject' => $subject,
                         'status' => 'skipped',
                         'reason' => 'Not a recruitment application email.',
                     ]
                 );
-                $message->setFlag(['Seen']);
+                $this->markAsSeenIfConfigured($message);
             }
             $stats['skipped_count']++;
 
@@ -144,10 +282,13 @@ class ImapIngestionService
             return;
         }
 
-        // 4. Ingest candidate and application within a transaction
+        // Simpan data kandidat dan lamaran dalam database transaction
+        $application = null;
+        $rawCvText = null;
+
         try {
-            DB::transaction(function () use ($candidateData, $cvAttachment, $messageId, $message, $sender, $subject, &$stats) {
-                $candidateName = trim((string) preg_replace('/\s+(melalui|via)\s+(SEEK|Jobstreet)/i', '', $candidateData['candidate_name']));
+            DB::transaction(function () use ($candidateData, $cvAttachment, $messageId, $message, $sender, $subject, $account, $folderName, &$stats, &$application, &$rawCvText) {
+                $candidateName = $this->sanitizeCandidateName((string) preg_replace('/\s+(melalui|via)\s+(SEEK|Jobstreet|LinkedIn|Glints)/i', '', $candidateData['candidate_name']));
                 if ($candidateName === '') {
                     $candidateName = 'New Candidate';
                 }
@@ -168,10 +309,10 @@ class ImapIngestionService
                     'candidate_id' => $candidate->id,
                     'job_vacant_id' => $jobVacancyId > 0 ? $jobVacancyId : null,
                     'status' => 'applied',
-                    'source' => $candidateData['source'] ?? 'Email / IMAP',
+                    'source' => $candidateData['source'] ?? 'Email',
                 ]);
 
-                // Save CV attachment only if physical file is present
+                // Simpan berkas fisik CV hanya jika berkas lampiran tersedia
                 if ($cvAttachment) {
                     $filename = Str::slug($candidate->name).'-'.time().'.'.$cvAttachment['extension'];
                     $filePath = 'cv/'.$filename;
@@ -187,27 +328,40 @@ class ImapIngestionService
                     ]);
                 }
 
-                // Record ingestion log for idempotency
-                EmailIngestionLogs::updateOrCreate(
-                    ['message_id' => $messageId],
-                    [
+                // Catat riwayat log penarikan email untuk menjaga idempotensi
+                try {
+                    EmailIngestionLogs::updateOrCreate(
+                        ['message_id' => $messageId],
+                        [
+                            'message_uid' => $message->getUid(),
+                            'account' => $account,
+                            'folder' => $folderName,
+                            'sender' => $sender,
+                            'subject' => $subject,
+                            'candidate_email' => $candidate->email,
+                            'status' => 'success',
+                            'reason' => null,
+                            'application_id' => $application->id,
+                        ]
+                    );
+                } catch (\Throwable) {
+                    EmailIngestionLogs::where('message_id', $messageId)->update([
                         'message_uid' => $message->getUid(),
+                        'account' => $account,
+                        'folder' => $folderName,
                         'sender' => $sender,
                         'subject' => $subject,
                         'candidate_email' => $candidate->email,
                         'status' => 'success',
                         'reason' => null,
                         'application_id' => $application->id,
-                    ]
-                );
+                    ]);
+                }
 
-                // Dispatch automated CV scoring job (pass clean text if no file attachment)
+                // Tandai pesan email sebagai sudah dibaca (Seen) hanya jika dikonfigurasi
+                $this->markAsSeenIfConfigured($message);
+
                 $rawCvText = ! $cvAttachment ? $this->extractCleanText($message) : null;
-                ParseAndScoreCvJob::dispatch($application->id, $rawCvText);
-
-                // Mark message as seen
-                $message->setFlag(['Seen']);
-
                 $stats['created_count']++;
             });
         } catch (\Throwable $e) {
@@ -215,12 +369,17 @@ class ImapIngestionService
                 'message_id' => $messageId,
                 'subject' => $subject,
                 'sender' => $sender,
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+                'trace' => $e->getTraceAsString(),
             ]);
 
             EmailIngestionLogs::updateOrCreate(
                 ['message_id' => $messageId],
                 [
                     'message_uid' => $message->getUid(),
+                    'account' => $account,
+                    'folder' => $folderName,
                     'sender' => $sender,
                     'subject' => $subject,
                     'candidate_email' => $candidateData['candidate_email'] ?? null,
@@ -229,12 +388,30 @@ class ImapIngestionService
                 ]
             );
 
+            if (! $dryRun) {
+                $this->markAsSeenIfConfigured($message);
+            }
+
             $stats['failed_count']++;
+
+            return;
+        }
+
+        // Picu job scoring dan parsing CV di luar transaksi agar kegagalan parsing tidak membatalkan penyimpanan lamaran
+        if ($application) {
+            try {
+                ParseAndScoreCvJob::dispatch($application->id, $rawCvText);
+            } catch (\Throwable $e) {
+                Log::warning('ImapIngestionService: Gagal menjalankan ParseAndScoreCvJob untuk lamaran #'.$application->id.': '.$e->getMessage(), [
+                    'application_id' => $application->id,
+                    'message_id' => $messageId,
+                ]);
+            }
         }
     }
 
     /**
-     * Resolve a unique Message-ID from the message, falling back to UID and date.
+     * Mendapatkan Message-ID unik dari pesan email, dengan fallback ke UID dan tanggal.
      */
     public function resolveMessageId(Message $message): string
     {
@@ -259,7 +436,61 @@ class ImapIngestionService
     }
 
     /**
-     * Parse candidate info (name, email, phone, job_title, source) from email body and headers.
+     * Membersihkan nama kandidat dari tanda kutip pembungkus, garis miring, dan karakter spasi berlebih.
+     * Karakter petik tunggal di dalam nama tetap dipertahankan.
+     */
+    public function sanitizeCandidateName(?string $name): string
+    {
+        if (empty($name)) {
+            return '';
+        }
+
+        $name = stripslashes($name);
+        $name = (string) preg_replace('/^[\s"\'“”‘’`]+|[\s"\'“”‘’`]+$/u', '', $name);
+
+        return trim($name);
+    }
+
+    /**
+     * Mendeteksi sumber rekrutmen (Website, Jobstreet, LinkedIn, Glints, Email) berdasarkan alamat pengirim dan subjek email.
+     */
+    public function resolveEmailSource(string $fromEmail, string $fromName, string $subject): string
+    {
+        $fromLower = strtolower($fromEmail);
+        $subjectLower = strtolower($subject);
+        $headerContext = strtolower($fromName.' '.$subject);
+
+        if (str_contains($fromLower, 'danpac.co.id')
+            || str_contains($subjectLower, 'career submission')
+            || str_contains($subjectLower, 'career application')) {
+            return 'Website';
+        }
+
+        if (str_contains($fromLower, 'seek.com')
+            || str_contains($fromLower, 'jobstreet.com')
+            || str_contains($subjectLower, 'jobstreet')
+            || str_contains($subjectLower, 'seek')
+            || preg_match('/(?:melalui|via)\s+(?:SEEK|Jobstreet)/i', $headerContext)) {
+            return 'Jobstreet';
+        }
+
+        if (str_contains($fromLower, 'linkedin.com')
+            || str_contains($subjectLower, 'linkedin')
+            || preg_match('/(?:melalui|via)\s+LinkedIn/i', $headerContext)) {
+            return 'LinkedIn';
+        }
+
+        if (str_contains($fromLower, 'glints.com')
+            || str_contains($subjectLower, 'glints')
+            || preg_match('/(?:melalui|via)\s+Glints/i', $headerContext)) {
+            return 'Glints';
+        }
+
+        return 'Email';
+    }
+
+    /**
+     * Mengekstrak informasi kandidat (nama, email, telepon, posisi, sumber) dari isi dan header email.
      *
      * @return array{candidate_name: string, candidate_email: ?string, candidate_phone: ?string, job_title: ?string, source: string}
      */
@@ -271,75 +502,140 @@ class ImapIngestionService
         $senderList = $message->getFrom();
         $fromObj = ! empty($senderList) ? $senderList[0] : null;
         $fromEmail = $fromObj?->mail ?? '';
-        $fromName = $fromObj?->personal ?? '';
+        $fromName = $this->sanitizeCandidateName($fromObj?->personal ?? '');
 
-        $isSeekOrJobstreet = str_contains(strtolower($fromEmail), 'seek.com')
-            || str_contains(strtolower($fromEmail), 'jobstreet.com')
-            || str_contains(strtolower($subject), 'seek')
-            || str_contains(strtolower($subject), 'jobstreet')
-            || preg_match('/(?:melalui|via)\s+(?:SEEK|Jobstreet)/i', $fromName)
-            || preg_match('/(?:melalui|via)\s+(?:SEEK|Jobstreet)/i', $subject);
+        $source = $this->resolveEmailSource($fromEmail, $fromName, $subject);
 
         $candidateName = '';
         $candidateEmail = null;
         $candidatePhone = null;
         $jobTitle = null;
-        $source = $isSeekOrJobstreet ? 'Email / Jobstreet' : 'Email / Direct';
 
-        if ($isSeekOrJobstreet) {
-            // 1. Ekstrak Nama Kandidat
-            if (preg_match('/Nama\s*\n\s*([^\n\(\<]+)/i', $text, $nameMatch)) {
-                $candidateName = trim($nameMatch[1]);
-            } elseif (! empty($fromName)) {
-                $candidateName = trim((string) preg_replace('/\s+(melalui|via)\s+(SEEK|Jobstreet)/i', '', $fromName));
+        if ($source === 'Website') {
+            if (preg_match('/(?:Nama(?:\s*Lengkap)?|Full\s*Name|Name)[:\s\n]+([^\n\(\<]+)/i', $text, $nameMatch)) {
+                $candidateName = $this->sanitizeCandidateName($nameMatch[1]);
+            } elseif (preg_match('/career\s+submission\s*-\s*[^-]+-\s*([^-\(\n]+)/i', $subject, $subjNameMatch)) {
+                $candidateName = $this->sanitizeCandidateName($subjNameMatch[1]);
             }
 
-            // 2. Ekstrak Email Asli Kandidat dari Isi Email
-            if (preg_match('/Email\s*\n\s*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i', $text, $emailMatch)) {
-                $candidateEmail = trim($emailMatch[1]);
-            } else {
-                if (preg_match('/([a-zA-Z0-9._%+-]+@(?!employer\.seek\.com|seek\.com|jobstreet\.com)[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i', $text, $anyEmail)) {
-                    $candidateEmail = trim($anyEmail[1]);
+            // Abaikan alamat internal/sistem Danpac agar email pengirim notifikasi tidak tersimpan sebagai email kandidat
+            $isSystemEmail = static fn (string $email): bool => str_contains(strtolower($email), 'danpac.co.id')
+                || str_contains(strtolower($email), 'danpacpharma.com');
+
+            if (preg_match('/(?:Email(?:\s*Address)?|Alamat\s*Email)[:\s\n]+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i', $text, $emailMatch)) {
+                if (! $isSystemEmail($emailMatch[1])) {
+                    $candidateEmail = trim($emailMatch[1]);
                 }
             }
 
-            // 3. Ekstrak Nomor Telepon
+            if (! $candidateEmail && preg_match_all('/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/i', $text, $allEmails)) {
+                foreach ($allEmails[0] as $foundEmail) {
+                    if (! $isSystemEmail($foundEmail)) {
+                        $candidateEmail = trim($foundEmail);
+                        break;
+                    }
+                }
+            }
+
+            if (preg_match('/(?:Telepon|No\.?\s*(?:HP|Telepon|Telp|WA)|Phone(?:\s*Number)?|Mobile|WhatsApp)[:\s\n]+([\+0-9\s\-]{8,25})/i', $text, $phoneMatch)) {
+                $candidatePhone = trim($phoneMatch[1]);
+            }
+
+            if (preg_match('/(?:Posisi(?:\s*(?:yang\s*)?dilamar)?|Position(?:\s*Applied)?|Job(?:\s*Applied)?|Lowongan)[:\s\n]+([^\n\(\<]+)/i', $text, $posMatch)) {
+                $jobTitle = trim($posMatch[1]);
+            } elseif (preg_match('/career\s+submission[:\s\-]+([^-\(\n]+)/i', $subject, $subjMatch)) {
+                $jobTitle = trim($subjMatch[1]);
+            } elseif (preg_match('/(?:posisi|untuk|lamaran|apply for)\s+([^-\(\n]+)/i', $subject, $subjMatch)) {
+                $jobTitle = trim($subjMatch[1]);
+            }
+        } elseif ($source === 'Jobstreet') {
+            if (preg_match('/Nama\s*\n\s*([^\n\(\<]+)/i', $text, $nameMatch)) {
+                $candidateName = $this->sanitizeCandidateName($nameMatch[1]);
+            } elseif (! empty($fromName)) {
+                $candidateName = $this->sanitizeCandidateName((string) preg_replace('/\s+(melalui|via)\s+(SEEK|Jobstreet)/i', '', $fromName));
+            }
+
+            if (preg_match('/Email\s*\n\s*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i', $text, $emailMatch)) {
+                $candidateEmail = trim($emailMatch[1]);
+            } elseif (preg_match('/([a-zA-Z0-9._%+-]+@(?!employer\.seek\.com|seek\.com|jobstreet\.com)[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i', $text, $anyEmail)) {
+                $candidateEmail = trim($anyEmail[1]);
+            }
+
             if (preg_match('/(?:Telepon|Nomor\s*HP|No\.?\s*Telp|Phone)[:\s]*\n?\s*([\+0-9\s\-]{8,25})/i', $text, $phoneMatch)) {
                 $candidatePhone = trim($phoneMatch[1]);
             }
 
-            // 4. Ekstrak Posisi Lowongan
+            if (preg_match('/(?:melamar\s+untuk\s+posisi|untuk\s+posisi|posisi\s+lowongan|posisi)[:\s]+([^\n\(\<]+)/i', $text, $posMatch)) {
+                $jobTitle = trim($posMatch[1]);
+            } elseif (preg_match('/(?:posisi|untuk|lamaran|apply for)\s+([^-\(\n]+)/i', $subject, $subjMatch)) {
+                $jobTitle = trim($subjMatch[1]);
+            }
+        } elseif ($source === 'LinkedIn' || $source === 'Glints') {
+            if (preg_match('/(?:Nama(?:\s*Lengkap)?|Full\s*Name|Name)[:\s\n]+([^\n\(\<]+)/i', $text, $nameMatch)) {
+                $candidateName = $this->sanitizeCandidateName($nameMatch[1]);
+            } elseif (! empty($fromName)) {
+                $candidateName = $this->sanitizeCandidateName((string) preg_replace('/\s+(melalui|via)\s+(LinkedIn|Glints)/i', '', $fromName));
+            }
+
+            $isPortalEmail = static fn (string $email): bool => (bool) preg_match('/@(linkedin\.com|glints\.com)/i', $email);
+
+            if (! empty($fromEmail) && ! $isPortalEmail($fromEmail)) {
+                $candidateEmail = trim($fromEmail);
+            } elseif (preg_match('/(?:Email(?:\s*Address)?|Alamat\s*Email)[:\s\n]+([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i', $text, $emailMatch)) {
+                $candidateEmail = trim($emailMatch[1]);
+            } elseif (preg_match('/([a-zA-Z0-9._%+-]+@(?!linkedin\.com|glints\.com)[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i', $text, $anyEmail)) {
+                $candidateEmail = trim($anyEmail[1]);
+            }
+
+            if (preg_match('/(?:Telepon|Nomor\s*HP|No\.?\s*Telp|Phone|WA|WhatsApp)[:\s\n]*([\+0-9\s\-]{8,25})/i', $text, $phoneMatch)) {
+                $candidatePhone = trim($phoneMatch[1]);
+            }
+
             if (preg_match('/(?:melamar\s+untuk\s+posisi|untuk\s+posisi|posisi\s+lowongan|posisi)[:\s]+([^\n\(\<]+)/i', $text, $posMatch)) {
                 $jobTitle = trim($posMatch[1]);
             } elseif (preg_match('/(?:posisi|untuk|lamaran|apply for)\s+([^-\(\n]+)/i', $subject, $subjMatch)) {
                 $jobTitle = trim($subjMatch[1]);
             }
         } else {
-            // Direct candidate email application
-            $candidateName = ! empty($fromName) ? trim($fromName) : (! empty($fromEmail) ? explode('@', $fromEmail)[0] : 'New Candidate');
+            $candidateName = ! empty($fromName) ? $this->sanitizeCandidateName($fromName) : (! empty($fromEmail) ? explode('@', $fromEmail)[0] : 'New Candidate');
             $candidateEmail = ! empty($fromEmail) ? trim($fromEmail) : null;
 
-            // Ekstrak telepon jika ada di body
             if (preg_match('/(?:Telepon|Nomor\s*HP|No\.?\s*Telp|Phone|WA|WhatsApp)[:\s]*([+0-9\s\-]{8,25})/i', $text, $phoneMatch)) {
                 $candidatePhone = trim($phoneMatch[1]);
             }
 
-            // Ekstrak posisi dari Subject (misal: "Lamaran Pekerjaan: Graphic Designer - John Doe")
-            if (preg_match('/(?:lamaran\s+(?:pekerjaan|kerja)?|apply\s+for|posisi)[:\s\-]+([^-\(\n]+)/i', $subject, $subjMatch)) {
-                $jobTitle = trim($subjMatch[1]);
-            } elseif (preg_match('/[-–—]\s*([^-\(\n]+)$/u', $subject, $subjEndMatch)) {
-                $jobTitle = trim($subjEndMatch[1]);
+            $extracted = $this->extractJobTitleAndCandidateNameFromSubject($subject);
+            $jobTitle = $extracted['job_title'];
+
+            if (! empty($extracted['candidate_name'])) {
+                $isDefaultName = empty($fromName)
+                    || strtolower($fromName) === strtolower(explode('@', (string) $fromEmail)[0])
+                    || in_array(strtolower($candidateName), ['new candidate', 'candidate'], true);
+
+                if ($isDefaultName) {
+                    $candidateName = $this->sanitizeCandidateName($extracted['candidate_name']);
+                }
+            }
+
+            if ($jobTitle === null) {
+                if (preg_match('/(?:Posisi(?:\s*(?:yang\s*)?dilamar)?|Position(?:\s*Applied)?|melamar\s+untuk\s+posisi|untuk\s+posisi|posisi\s+lowongan|posisi)[:\s\n]+([^\n\(\<]+)/i', $text, $bodyPosMatch)) {
+                    $jobTitle = trim($bodyPosMatch[1]);
+                }
             }
         }
 
-        // Clean job title if extracted
+        $candidateName = $this->sanitizeCandidateName((string) preg_replace('/\s+(melalui|via)\s+(SEEK|Jobstreet|LinkedIn|Glints)/i', '', $candidateName));
+
         if ($jobTitle !== null) {
             $jobTitle = trim(preg_replace('/\s+(?:di\s+PT|at\s+|di\s+).*$/i', '', $jobTitle));
-            $jobTitle = trim($jobTitle, " \t\n\r\0\x0B.,:;!?-");
+            $jobTitle = trim($jobTitle, " \t\n\r\0\x0B.,:;!?-[]");
+            if ($jobTitle === '') {
+                $jobTitle = null;
+            }
         }
 
         return [
-            'candidate_name' => $candidateName ?: 'New Candidate',
+            'candidate_name' => $this->sanitizeCandidateName($candidateName) ?: 'New Candidate',
             'candidate_email' => $candidateEmail,
             'candidate_phone' => $candidatePhone,
             'job_title' => $jobTitle,
@@ -348,7 +644,106 @@ class ImapIngestionService
     }
 
     /**
-     * Extract and normalize plain text from message body (supporting HTML conversion).
+     * Mengekstrak judul posisi dan nama kandidat dari subjek email lamaran.
+     * Mendukung format lamaran [posisi], lowongan [posisi], dan nama posisi lowongan langsung.
+     *
+     * @return array{job_title: ?string, candidate_name: ?string}
+     */
+    public function extractJobTitleAndCandidateNameFromSubject(string $subject): array
+    {
+        $cleanSubj = trim((string) preg_replace('/^(?:re|fwd|fw)\s*:\s*/i', '', trim($subject)));
+
+        if ($cleanSubj === '') {
+            return ['job_title' => null, 'candidate_name' => null];
+        }
+
+        $jobTitle = null;
+        $candidateName = null;
+
+        // Normalisasi awalan jika berupa kurung pembungkus seperti [Lamaran ...] atau [Lowongan ...]
+        $normalizedSubj = (string) preg_replace('/^\[\s*(?:lamaran|lowongan)(?:\s+(?:pekerjaan|kerja))?\s*\]\s*[:-]?\s*/i', 'Lamaran: ', $cleanSubj);
+
+        // Pola dengan kata kunci: lamaran [posisi], lowongan [posisi], apply for [posisi], posisi [posisi]
+        $keywordPattern = '/(?:lamaran(?:\s+(?:pekerjaan|kerja))?|lowongan(?:\s+(?:pekerjaan|kerja))?|apply\s+for|posisi)[:\s\-]+(?:\[([^\]]+)\]|([^-\(\[\n]+))/i';
+
+        if (preg_match($keywordPattern, $normalizedSubj, $subjMatch)) {
+            $jobTitle = ! empty($subjMatch[1]) ? trim($subjMatch[1]) : trim($subjMatch[2]);
+
+            // Ekstrak nama kandidat jika tertera setelah tanda strip di subjek
+            if (preg_match('/[-–—]\s*([^-\(\[\]\n]+)$/u', $cleanSubj, $nameMatch)) {
+                $candidateName = trim($nameMatch[1]);
+            }
+        } elseif (preg_match('/^\[([^\]]+)\](?:\s*[-–—]\s*([^-\(\[\]\n]+))?/u', $cleanSubj, $bracketMatch)) {
+            // Pola kurung siku di awal: [Posisi] atau [Posisi] - Nama Kandidat
+            $potentialTitle = trim($bracketMatch[1]);
+            $potentialName = ! empty($bracketMatch[2]) ? trim($bracketMatch[2]) : null;
+
+            // Validasi kecocokan dengan data lowongan untuk mencegah tag umum seperti [Allemployee] atau [Internal] terdeteksi sebagai posisi
+            if ($this->resolveJobVacancy($potentialTitle) > 0) {
+                $jobTitle = $potentialTitle;
+                $candidateName = $potentialName;
+            }
+        } elseif (preg_match('/^([^-\(\[\n]+)\s*[-–—]\s*\[([^\]]+)\]/u', $cleanSubj, $revBracketMatch)) {
+            // Pola Nama Kandidat - [Posisi]
+            $potentialName = trim($revBracketMatch[1]);
+            $potentialTitle = trim($revBracketMatch[2]);
+
+            if ($this->resolveJobVacancy($potentialTitle) > 0) {
+                $candidateName = $potentialName;
+                $jobTitle = $potentialTitle;
+            }
+        } elseif (str_contains($cleanSubj, '-') || str_contains($cleanSubj, '–') || str_contains($cleanSubj, '—')) {
+            // Pola dua bagian dengan pemisah strip: "Posisi - Nama" atau "Nama - Posisi"
+            $parts = preg_split('/\s*[-–—]\s*/u', $cleanSubj);
+            if (count($parts) === 2) {
+                $part0 = trim($parts[0]);
+                $part1 = trim($parts[1]);
+
+                if ($this->resolveJobVacancy($part0) > 0) {
+                    $jobTitle = $part0;
+                    $candidateName = $part1;
+                } elseif ($this->resolveJobVacancy($part1) > 0) {
+                    $jobTitle = $part1;
+                    $candidateName = $part0;
+                }
+            } else {
+                if (preg_match('/[-–—]\s*([^-\(\n]+)$/u', $cleanSubj, $subjEndMatch)) {
+                    $jobTitle = trim($subjEndMatch[1]);
+                }
+            }
+        } else {
+            // Subjek tunggal: periksa apakah cocok langsung dengan judul lowongan di JobVacancies
+            if ($this->resolveJobVacancy($cleanSubj) > 0) {
+                $jobTitle = $cleanSubj;
+            }
+        }
+
+        // Pembersihan format posisi jika ditemukan
+        if ($jobTitle !== null) {
+            $jobTitle = trim(preg_replace('/\s+(?:di\s+PT|at\s+|di\s+).*$/i', '', $jobTitle));
+            $jobTitle = trim($jobTitle, " \t\n\r\0\x0B.,:;!?-[]");
+            if ($jobTitle === '') {
+                $jobTitle = null;
+            }
+        }
+
+        // Validasi nama kandidat agar bukan kata kunci sistem atau ekstensi berkas
+        if ($candidateName !== null) {
+            $candidateName = $this->sanitizeCandidateName($candidateName);
+            $candidateName = trim($candidateName, " \t\n\r\0\x0B.,:;!?-[]");
+            if (strlen($candidateName) < 2 || preg_match('/^(?:cv|resume|pdf|docx?|application|lamaran|lowongan)$/i', $candidateName)) {
+                $candidateName = null;
+            }
+        }
+
+        return [
+            'job_title' => $jobTitle,
+            'candidate_name' => $candidateName,
+        ];
+    }
+
+    /**
+     * Mengekstrak dan menormalisasi teks polos dari isi email (mendukung konversi dari format HTML).
      */
     public function extractCleanText(Message $message): string
     {
@@ -382,9 +777,9 @@ class ImapIngestionService
     }
 
     /**
-     * Match candidate job title against JobVacancies records.
-     * Matches exact, substring, and normalized alphanumeric strings.
-     * Returns vacancy ID on match, or 0 if not found.
+     * Mencocokkan judul posisi kandidat dengan data lowongan di tabel JobVacancies.
+     * Mendukung pencarian eksak, substring, dan normalisasi alfanumerik.
+     * Mengembalikan ID lowongan jika cocok, atau 0 jika tidak ditemukan.
      */
     public function resolveJobVacancy(?string $rawTitle): int
     {
@@ -394,10 +789,10 @@ class ImapIngestionService
 
         $cleanTitle = trim($rawTitle);
 
-        // 1. Direct search (substring / exact)
+        // Pencarian langsung (substring / eksak)
         $matched = JobVacancies::where('title', 'like', '%'.$cleanTitle.'%')->first();
 
-        // 2. Flexible search (alphanumeric only, lowercase comparison)
+        // Pencarian fleksibel (hanya alfanumerik, perbandingan huruf kecil)
         if (! $matched) {
             $cleanSearch = strtolower((string) preg_replace('/[^a-zA-Z0-9]/', '', $cleanTitle));
             if (! empty($cleanSearch)) {
@@ -413,8 +808,8 @@ class ImapIngestionService
     }
 
     /**
-     * Extract primary CV document attachment from message.
-     * Prioritizes PDF, then DOCX/DOC, and automatically unpacks ZIP archives.
+     * Mengekstrak berkas CV utama dari lampiran email.
+     * Memprioritaskan PDF, lalu DOCX/DOC, dan secara otomatis membongkar arsip ZIP.
      *
      * @return array{content: string, extension: string, original_name: string}|null
      */
@@ -444,7 +839,7 @@ class ImapIngestionService
                     'extension' => 'pdf',
                     'original_name' => $name,
                 ];
-                break; // Top priority
+                break; // Prioritas utama (PDF)
             }
 
             if (in_array($ext, ['docx', 'doc']) && ! $docCandidate) {
@@ -480,7 +875,7 @@ class ImapIngestionService
     }
 
     /**
-     * Unpack ZIP archive to find and extract primary PDF or DOCX file.
+     * Mengekstrak arsip ZIP untuk menemukan dan mengambil berkas PDF atau DOCX di dalamnya.
      *
      * @return array{content: string, extension: string, original_name: string}|null
      */

@@ -40,7 +40,7 @@ return [
     | Set to 'false' [boolean] to disable this functionality.
     |
     */
-    'default' => env('IMAP_DEFAULT_ACCOUNT', 'default'),
+    'default' => env('IMAP_DEFAULT_ACCOUNT', 'recruitment'),
 
     /*
     |--------------------------------------------------------------------------
@@ -62,9 +62,30 @@ return [
     | array below.
     |
     */
-    'accounts' => [
 
-        'default' => [// account identifier
+    'accounts' => [
+        'recruitment' => [
+            'host' => env('IMAP_HOST_RECRUITMENT', 'mail.danpacpharma.com'),
+            'port' => env('IMAP_PORT_RECRUITMENT', 993),
+            'protocol' => env('IMAP_PROTOCOL_RECRUITMENT', 'imap'),
+            'encryption' => env('IMAP_ENCRYPTION_RECRUITMENT', 'ssl'),
+            'validate_cert' => env('IMAP_VALIDATE_CERT_RECRUITMENT', true),
+            'username' => env('IMAP_USERNAME_RECRUITMENT'),
+            'password' => env('IMAP_PASSWORD_RECRUITMENT'),
+            'folders' => array_values(array_filter(array_map('trim', explode(',', env('IMAP_FOLDERS_RECRUITMENT', env('IMAP_FOLDER_RECRUITMENT', 'Applications,INBOX')))))),
+            'folder' => env('IMAP_FOLDER_RECRUITMENT', 'Applications'),
+            'authentication' => env('IMAP_AUTHENTICATION_RECRUITMENT', null),
+            'proxy' => [
+                'socket' => null,
+                'request_fulluri' => false,
+                'username' => null,
+                'password' => null,
+            ],
+            'timeout' => 30,
+            'extensions' => [],
+        ],
+
+        'ridwan' => [ // account identifier
             'host' => env('IMAP_HOST', 'localhost'),
             'port' => env('IMAP_PORT', 993),
             'protocol' => env('IMAP_PROTOCOL', 'imap'), // might also use imap, [pop3 or nntp (untested)]
@@ -72,6 +93,8 @@ return [
             'validate_cert' => env('IMAP_VALIDATE_CERT', true),
             'username' => env('IMAP_USERNAME', 'root@example.com'),
             'password' => env('IMAP_PASSWORD', ''),
+            'folders' => array_values(array_filter(array_map('trim', explode(',', env('IMAP_FOLDERS', env('IMAP_FOLDER', 'INBOX')))))),
+            'folder' => env('IMAP_FOLDER', 'INBOX'),
             'authentication' => env('IMAP_AUTHENTICATION', null),
             'proxy' => [
                 'socket' => null,
@@ -157,6 +180,7 @@ return [
     |
     */
     'options' => [
+        'mark_as_seen' => (bool) env('IMAP_MARK_AS_SEEN', false),
         'delimiter' => '/',
         'fetch' => IMAP::FT_PEEK,
         'sequence' => IMAP::ST_UID,

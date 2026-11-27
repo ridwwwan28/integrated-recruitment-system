@@ -14,7 +14,7 @@ use Illuminate\Console\Command;
 class ReparseCvCommand extends Command
 {
     /**
-     * Execute the console command.
+     * Menjalankan perintah console.
      */
     public function handle(CvParserService $parser, ScoringEngineService $scoring): int
     {
@@ -33,7 +33,7 @@ class ReparseCvCommand extends Command
         if ($candidateId) {
             $query->where('id', $candidateId);
         } else {
-            // Find candidates with incomplete data
+            // Cari kandidat yang memiliki data tidak lengkap
             $query->whereDoesntHave('educations')
                 ->orWhereDoesntHave('experiences');
         }
@@ -68,7 +68,7 @@ class ReparseCvCommand extends Command
 
             $this->info(" -> Berhasil: {$eduCount} pendidikan, {$expCount} pengalaman, {$skillCount} keahlian. Lokasi: {$candidate->location}");
 
-            // Recalculate scores for related applications
+            // Hitung ulang skor untuk lamaran terkait
             foreach ($candidate->applications as $application) {
                 $scoringResult = $scoring->evaluateAndScore($application);
                 $jobTitle = $application->vacancy?->title ?? 'Tanpa Lowongan';

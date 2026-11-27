@@ -778,3 +778,144 @@ TEXT;
     expect($degrees)->toContain('SMA/SMK');
     expect($degrees)->toContain('S1');
 });
+
+test('saveParsedDataToCandidate updates candidate name and formats each word with capital letter', function () {
+    $candidate = Candidates::factory()->create([
+        'name' => 'rininta anggita',
+        'email' => 'rininta@example.com',
+    ]);
+
+    $parsedData = [
+        'personal_info' => [
+            'name' => 'RININTA ANGGITA',
+            'email' => 'rininta@example.com',
+            'phone' => '081234567890',
+            'location' => 'Jakarta Barat',
+        ],
+    ];
+
+    $parser = new CvParserService;
+    $parser->saveParsedDataToCandidate($candidate, $parsedData);
+
+    $candidate->refresh();
+    expect($candidate->name)->toBe('Rininta Anggita');
+});
+
+test('saveParsedDataToCandidate preserves candidate name when parsed name is a generic placeholder', function () {
+    $candidate = Candidates::factory()->create([
+        'name' => 'Siti Rahma',
+        'email' => 'siti@example.com',
+    ]);
+
+    $parsedData = [
+        'personal_info' => [
+            'name' => 'Candidate Full Name',
+            'email' => 'siti@example.com',
+        ],
+    ];
+
+    $parser = new CvParserService;
+    $parser->saveParsedDataToCandidate($candidate, $parsedData);
+
+    $candidate->refresh();
+    expect($candidate->name)->toBe('Siti Rahma');
+});
+
+test('extractPersonalInfo extracts candidate name in Title Case from CV text even if candidate already had a name', function () {
+    $candidate = Candidates::factory()->create([
+        'name' => 'old temporary name',
+    ]);
+
+    $cvText = <<<'TEXT'
+dewi lestari
+Email: dewi@example.com
+Telepon: 081234567890
+Domisili: Bandung
+
+Pendidikan:
+S1 Sistem Informasi
+TEXT;
+
+    $parser = new CvParserService;
+    $personal = $parser->parsePersonalInfo($cvText, $candidate);
+
+    expect($personal['name'])->toBe('Dewi Lestari');
+});
+
+test('sanitizeCandidateName trims and formats names to Title Case', function () {
+    expect(CvParserService::sanitizeCandidateName('RININTA ANGGITA'))->toBe('Rininta Anggita');
+    expect(CvParserService::sanitizeCandidateName('budi santoso'))->toBe('Budi Santoso');
+    expect(CvParserService::sanitizeCandidateName(' "john doe" '))->toBe('John Doe');
+    expect(CvParserService::sanitizeCandidateName(''))->toBe('');
+});
+
+test('parsePersonalInfo correctly splits CamelCase name and rejects job title under it', function () {
+    $candidate = Candidates::factory()->create([
+        'name' => 'Candidate',
+        'email' => 'sanvinzah@gmail.com',
+    ]);
+
+    $cvText = <<<'TEXT'
+SandhikaHamzah
+Fullstack Web Developer
+Kota Depok, Jawa Barat | 0812-2253-2975 | sanvinzah@gmail.com
+linkedin.com/in/sandhika-hamzah | Portofolio Web
+TEXT;
+
+    $parser = new CvParserService;
+    $personal = $parser->parsePersonalInfo($cvText, $candidate);
+
+    expect($personal['name'])->toBe('Sandhika Hamzah');
+});
+
+test('parsePersonalInfo ignores job titles and professions at the top of CV and extracts real name', function () {
+    $candidate = Candidates::factory()->create([
+        'name' => 'Candidate',
+    ]);
+
+    $cvText = <<<'TEXT'
+Frontend Software Engineer
+Ahmad Fauzi
+Email: ahmad@example.com
+Telepon: 081234567890
+TEXT;
+
+    $parser = new CvParserService;
+    $personal = $parser->parsePersonalInfo($cvText, $candidate);
+
+    expect($personal['name'])->toBe('Ahmad Fauzi');
+});
+
+test('extractNameFromCvFilename extracts candidate name from document filename', function () {
+    $candidate = Candidates::factory()->create();
+    $candidate->documents()->create([
+        'type' => 'cv',
+        'filename' => '4ia18-sandhika-hamzah-1794824271.pdf',
+        'file_path' => 'cv/4ia18-sandhika-hamzah-1794824271.pdf',
+    ]);
+
+    $parser = new CvParserService;
+    $extracted = $parser->extractNameFromCvFilename($candidate);
+
+    expect($extracted)->toBe('sandhika hamzah');
+});
+
+test('saveParsedDataToCandidate rejects job titles from overwriting candidate name', function () {
+    $candidate = Candidates::factory()->create([
+        'name' => 'Sandhika Hamzah',
+        'email' => 'sanvinzah@gmail.com',
+    ]);
+
+    $parsedData = [
+        'personal_info' => [
+            'name' => 'Fullstack Web Developer',
+            'email' => 'sanvinzah@gmail.com',
+        ],
+    ];
+
+    $parser = new CvParserService;
+    $parser->saveParsedDataToCandidate($candidate, $parsedData);
+
+    $candidate->refresh();
+    expect($candidate->name)->toBe('Sandhika Hamzah');
+});
