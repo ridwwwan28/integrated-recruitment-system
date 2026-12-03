@@ -21,6 +21,14 @@ class JobVacanciesResource extends Resource
 
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedBriefcase;
 
+    protected static ?string $recordTitleAttribute = 'title';
+
+    protected static ?string $navigationLabel = 'Lowongan Pekerjaan';
+
+    protected static ?string $modelLabel = 'Lowongan Pekerjaan';
+
+    protected static ?string $pluralModelLabel = 'Lowongan Pekerjaan';
+
     public static function form(Schema $schema): Schema
     {
         return JobVacanciesForm::configure($schema);

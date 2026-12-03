@@ -14,8 +14,8 @@ class DashboardStats extends BaseWidget
     protected function getStats(): array
     {
         return [
-            Stat::make('Total Lowongan Aktif', JobVacancies::count())
-                ->description('Jumlah lowongan yang tersedia')
+            Stat::make('Total Lowongan Aktif', JobVacancies::active()->count())
+                ->description('Jumlah lowongan yang sedang dibuka')
                 ->descriptionIcon('heroicon-m-briefcase')
                 ->color('gray'),
             Stat::make('Total Pelamar', Applications::count())

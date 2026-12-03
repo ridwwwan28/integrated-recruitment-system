@@ -33,9 +33,9 @@ class MyDashboard extends BaseWidget
                     ->label('Lowongan'),
                 Tables\Columns\TextColumn::make('percentage')
                     ->label('Skor CV')
-                    ->formatStateUsing(fn ($state) => $state ? "{$state}%" : 'Belum dinilai')
+                    ->formatStateUsing(fn($state) => $state ? "{$state}%" : 'Belum dinilai')
                     ->badge()
-                    ->color(fn ($state) => $state >= 80 ? 'success' : ($state >= 50 ? 'warning' : 'gray')),
+                    ->color(fn($state) => $state >= 80 ? 'success' : ($state >= 50 ? 'warning' : 'gray')),
                 Tables\Columns\TextColumn::make('status')
                     ->badge(),
             ])

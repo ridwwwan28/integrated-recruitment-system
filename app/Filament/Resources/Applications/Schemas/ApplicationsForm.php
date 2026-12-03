@@ -8,6 +8,8 @@ use Filament\Forms\Components\Placeholder;
 use Filament\Forms\Components\Select;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\HtmlString;
 
 class ApplicationsForm
@@ -28,7 +30,14 @@ class ApplicationsForm
 
                         Select::make('job_vacant_id')
                             ->label('Lowongan Pekerjaan')
-                            ->relationship('vacancy', 'title')
+                            ->relationship(
+                                name: 'vacancy',
+                                titleAttribute: 'title',
+                                modifyQueryUsing: fn (Builder $query, ?Model $record) => $query->where(function (Builder $subQuery) use ($record) {
+                                    $subQuery->where('is_active', true)
+                                        ->when($record?->job_vacant_id, fn (Builder $q, int $id) => $q->orWhere('id', $id));
+                                })
+                            )
                             ->searchable()
                             ->preload()
                             ->required(),

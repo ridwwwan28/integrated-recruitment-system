@@ -21,6 +21,14 @@ class ApplicationsResource extends Resource
 
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedRectangleStack;
 
+    protected static ?string $recordTitleAttribute = 'name';
+
+    protected static ?string $navigationLabel = 'Lamaran Pekerjaan';
+
+    protected static ?string $modelLabel = 'Lamaran Pekerjaan';
+
+    protected static ?string $pluralModelLabel = 'Lamaran Pekerjaan';
+
     public static function form(Schema $schema): Schema
     {
         return ApplicationsForm::configure($schema);

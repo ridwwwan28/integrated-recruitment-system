@@ -36,6 +36,7 @@ class CandidatesForm
                                             ->label('Alamat Email')
                                             ->placeholder('contoh@email.com')
                                             ->email()
+                                            ->unique(ignoreRecord: true)
                                             ->required()
                                             ->maxLength(255),
 

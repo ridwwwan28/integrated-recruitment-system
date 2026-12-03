@@ -88,6 +88,21 @@ class ApplicationsTable
                     ]),
             ])
             ->actions([
+                EditAction::make(),
+                Action::make('recalculate_score')
+                    ->label('Hitung Ulang Skor')
+                    ->icon(Heroicon::OutlinedCalculator)
+                    ->color('info')
+                    ->action(function ($record): void {
+                        $scoring = app(ScoringEngineService::class);
+                        $score = $scoring->evaluateAndScore($record);
+
+                        Notification::make()
+                            ->title('Skor Berhasil Dihitung Ulang')
+                            ->body("Skor kesesuaian lamaran {$record->candidate?->name}: {$score->percentage}%")
+                            ->success()
+                            ->send();
+                    }),
                 Action::make('download_cv')
                     ->label('Unduh CV')
                     ->icon(Heroicon::OutlinedArrowDownTray)
@@ -109,23 +124,7 @@ class ApplicationsTable
                             ->send();
                     }),
 
-                Action::make('recalculate_score')
-                    ->label('Hitung Ulang Skor')
-                    ->icon(Heroicon::OutlinedCalculator)
-                    ->color('info')
-                    ->action(function ($record): void {
-                        $scoring = app(ScoringEngineService::class);
-                        $score = $scoring->evaluateAndScore($record);
-
-                        Notification::make()
-                            ->title('Skor Berhasil Dihitung Ulang')
-                            ->body("Skor kesesuaian lamaran {$record->candidate?->name}: {$score->percentage}%")
-                            ->success()
-                            ->send();
-                    }),
-
                 ViewAction::make(),
-                EditAction::make(),
             ])
             ->toolbarActions([
                 BulkActionGroup::make([

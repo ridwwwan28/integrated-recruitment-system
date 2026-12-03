@@ -919,3 +919,95 @@ test('saveParsedDataToCandidate rejects job titles from overwriting candidate na
     $candidate->refresh();
     expect($candidate->name)->toBe('Sandhika Hamzah');
 });
+
+test('sanitizeCandidateEmail trims and converts email addresses to lowercase', function () {
+    expect(CvParserService::sanitizeCandidateEmail('Budi.Santoso@Gmail.COM'))->toBe('budi.santoso@gmail.com');
+    expect(CvParserService::sanitizeCandidateEmail('  RININTA@EXAMPLE.COM  '))->toBe('rininta@example.com');
+    expect(CvParserService::sanitizeCandidateEmail(''))->toBe('');
+    expect(CvParserService::sanitizeCandidateEmail(null))->toBe('');
+});
+
+test('saveParsedDataToCandidate converts candidate email to lowercase and skips generic placeholder', function () {
+    $candidate = Candidates::factory()->create([
+        'name' => 'Budi Santoso',
+        'email' => 'initial@example.com',
+    ]);
+
+    $parser = new CvParserService;
+
+    // Email huruf kapital/campuran harus disimpan sebagai huruf kecil semua
+    $parser->saveParsedDataToCandidate($candidate, [
+        'personal_info' => [
+            'name' => 'Budi Santoso',
+            'email' => '  Budi.Santoso@Gmail.COM ',
+        ],
+    ]);
+
+    $candidate->refresh();
+    expect($candidate->email)->toBe('budi.santoso@gmail.com');
+
+    // Placeholder contoh dari prompt AI tidak boleh menimpa email asli kandidat
+    $parser->saveParsedDataToCandidate($candidate, [
+        'personal_info' => [
+            'name' => 'Budi Santoso',
+            'email' => 'Candidate@Email.com',
+        ],
+    ]);
+
+    $candidate->refresh();
+    expect($candidate->email)->toBe('budi.santoso@gmail.com');
+});
+
+test('parseWithAi normalizes uppercase email in AI response to lowercase', function () {
+    Http::fake([
+        '*' => Http::response([
+            'candidates' => [
+                [
+                    'content' => [
+                        'parts' => [
+                            [
+                                'text' => json_encode([
+                                    'personal_info' => [
+                                        'name' => 'Sandhika Hamzah',
+                                        'email' => 'Sanvinzah.Dev@GMAIL.COM',
+                                        'phone' => '081222532975',
+                                        'age' => 24,
+                                        'location' => 'Depok',
+                                    ],
+                                    'educations' => [],
+                                    'experiences' => [],
+                                    'skills' => [],
+                                ]),
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ], 200),
+    ]);
+
+    config(['services.gemini.api_key' => 'fake-test-key']);
+
+    $parser = new CvParserService;
+    $parsedData = $parser->parseWithAi('Sandhika Hamzah - Sanvinzah.Dev@GMAIL.COM');
+
+    expect($parsedData)->not->toBeNull();
+    expect($parsedData['personal_info']['email'])->toBe('sanvinzah.dev@gmail.com');
+});
+
+test('parsePersonalInfo extracts email in lowercase from CV text', function () {
+    $candidate = Candidates::factory()->create([
+        'email' => 'old@example.com',
+    ]);
+
+    $cvText = <<<'TEXT'
+Siti Rahma
+Email: Siti.Rahma99@YAHOO.CO.ID
+Telepon: 081234567890
+TEXT;
+
+    $parser = new CvParserService;
+    $personal = $parser->parsePersonalInfo($cvText, $candidate);
+
+    expect($personal['email'])->toBe('siti.rahma99@yahoo.co.id');
+});

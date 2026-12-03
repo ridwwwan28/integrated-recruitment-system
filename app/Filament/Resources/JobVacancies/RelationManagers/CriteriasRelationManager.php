@@ -2,13 +2,10 @@
 
 namespace App\Filament\Resources\JobVacancies\RelationManagers;
 
-use Filament\Actions\AssociateAction;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\CreateAction;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\DeleteBulkAction;
-use Filament\Actions\DissociateAction;
-use Filament\Actions\DissociateBulkAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
@@ -23,13 +20,21 @@ class CriteriasRelationManager extends RelationManager
 {
     protected static string $relationship = 'criterias';
 
+    protected static ?string $title = 'Kriteria Penilaian';
+
+    protected static ?string $modelLabel = 'Kriteria';
+
+    protected static ?string $pluralModelLabel = 'Kriteria';
+
     public function form(Schema $schema): Schema
     {
         return $schema
             ->components([
                 TextInput::make('criteria')
+                    ->label('Kriteria Penilaian')
                     ->required(),
                 TextInput::make('point')
+                    ->label('Bobot Poin')
                     ->required()
                     ->numeric()
                     ->maxValue(function (?Model $record) {
@@ -46,6 +51,7 @@ class CriteriasRelationManager extends RelationManager
                         return "Maksimal yang bisa diisi: {$remaining}";
                     }),
                 Toggle::make('required')
+                    ->label('Wajib (Mandatory)')
                     ->required(),
             ]);
     }
@@ -62,18 +68,23 @@ class CriteriasRelationManager extends RelationManager
             })
             ->columns([
                 TextColumn::make('criteria')
+                    ->label('Kriteria')
                     ->searchable(),
                 TextColumn::make('point')
+                    ->label('Bobot Poin')
                     ->numeric()
                     ->sortable(),
                 IconColumn::make('required')
+                    ->label('Wajib')
                     ->boolean(),
                 TextColumn::make('created_at')
-                    ->dateTime()
+                    ->label('Dibuat Pada')
+                    ->dateTime('d M Y, H:i')
                     ->sortable()
                     ->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('updated_at')
-                    ->dateTime()
+                    ->label('Diperbarui Pada')
+                    ->dateTime('d M Y, H:i')
                     ->sortable()
                     ->toggleable(isToggledHiddenByDefault: true),
             ])
@@ -81,18 +92,19 @@ class CriteriasRelationManager extends RelationManager
                 //
             ])
             ->headerActions([
-                CreateAction::make(),
-                AssociateAction::make(),
+                CreateAction::make()
+                    ->label('Tambah Kriteria'),
             ])
             ->recordActions([
-                EditAction::make(),
-                DissociateAction::make(),
-                DeleteAction::make(),
+                EditAction::make()
+                    ->label('Ubah'),
+                DeleteAction::make()
+                    ->label('Hapus'),
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
-                    DissociateBulkAction::make(),
-                    DeleteBulkAction::make(),
+                    DeleteBulkAction::make()
+                        ->label('Hapus Terpilih'),
                 ]),
             ]);
     }

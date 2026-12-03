@@ -5,7 +5,6 @@ namespace App\Services;
 use App\Jobs\ParseAndScoreCvJob;
 use App\Models\Applications;
 use App\Models\CandidateDocuments;
-use App\Models\Candidates;
 use App\Models\EmailIngestionLogs;
 use App\Models\JobVacancies;
 use Illuminate\Support\Facades\DB;
@@ -293,15 +292,13 @@ class ImapIngestionService
                     $candidateName = 'New Candidate';
                 }
 
-                $candidate = Candidates::firstOrCreate(
-                    ['email' => $candidateData['candidate_email']],
-                    [
-                        'name' => $candidateName,
-                        'phone' => $candidateData['candidate_phone'] ?? '-',
-                        'age' => 0,
-                        'location' => '-',
-                    ]
-                );
+                $candidate = app(CandidateResolutionService::class)->findOrCreateCandidate([
+                    'name' => $candidateName,
+                    'email' => $candidateData['candidate_email'],
+                    'phone' => $candidateData['candidate_phone'] ?? '-',
+                    'age' => 0,
+                    'location' => '-',
+                ]);
 
                 $jobVacancyId = $this->resolveJobVacancy($candidateData['job_title'] ?? null);
 
@@ -312,20 +309,29 @@ class ImapIngestionService
                     'source' => $candidateData['source'] ?? 'Email',
                 ]);
 
-                // Simpan berkas fisik CV hanya jika berkas lampiran tersedia
+                // Simpan berkas fisik CV hanya jika belum ada dokumen dengan nama berkas asli yang sama
                 if ($cvAttachment) {
-                    $filename = Str::slug($candidate->name).'-'.time().'.'.$cvAttachment['extension'];
-                    $filePath = 'cv/'.$filename;
+                    $originalName = $cvAttachment['original_name'] ?: (Str::slug($candidate->name).'-'.time().'.'.$cvAttachment['extension']);
+                    $alreadyStored = ! empty($cvAttachment['original_name'])
+                        && CandidateDocuments::where('candidate_id', $candidate->id)
+                            ->whereIn('type', ['cv', 'CV'])
+                            ->where('filename', $cvAttachment['original_name'])
+                            ->exists();
 
-                    Storage::disk('public')->put($filePath, $cvAttachment['content']);
-                    Storage::disk('local')->put($filePath, $cvAttachment['content']);
+                    if (! $alreadyStored) {
+                        $filename = Str::slug($candidate->name).'-'.time().'.'.$cvAttachment['extension'];
+                        $filePath = 'cv/'.$filename;
 
-                    CandidateDocuments::create([
-                        'candidate_id' => $candidate->id,
-                        'type' => 'cv',
-                        'filename' => $cvAttachment['original_name'] ?: $filename,
-                        'file_path' => $filePath,
-                    ]);
+                        Storage::disk('public')->put($filePath, $cvAttachment['content']);
+                        Storage::disk('local')->put($filePath, $cvAttachment['content']);
+
+                        CandidateDocuments::create([
+                            'candidate_id' => $candidate->id,
+                            'type' => 'cv',
+                            'filename' => $originalName,
+                            'file_path' => $filePath,
+                        ]);
+                    }
                 }
 
                 // Catat riwayat log penarikan email untuk menjaga idempotensi
@@ -636,7 +642,7 @@ class ImapIngestionService
 
         return [
             'candidate_name' => $this->sanitizeCandidateName($candidateName) ?: 'New Candidate',
-            'candidate_email' => $candidateEmail,
+            'candidate_email' => $candidateEmail !== null ? CvParserService::sanitizeCandidateEmail($candidateEmail) : null,
             'candidate_phone' => $candidatePhone,
             'job_title' => $jobTitle,
             'source' => $source,
@@ -789,14 +795,14 @@ class ImapIngestionService
 
         $cleanTitle = trim($rawTitle);
 
-        // Pencarian langsung (substring / eksak)
-        $matched = JobVacancies::where('title', 'like', '%'.$cleanTitle.'%')->first();
+        // Pencarian langsung (substring / eksak) hanya pada lowongan aktif
+        $matched = JobVacancies::active()->where('title', 'like', '%'.$cleanTitle.'%')->first();
 
-        // Pencarian fleksibel (hanya alfanumerik, perbandingan huruf kecil)
+        // Pencarian fleksibel (hanya alfanumerik, perbandingan huruf kecil) hanya pada lowongan aktif
         if (! $matched) {
             $cleanSearch = strtolower((string) preg_replace('/[^a-zA-Z0-9]/', '', $cleanTitle));
             if (! empty($cleanSearch)) {
-                $matched = JobVacancies::all()->first(function ($vacancy) use ($cleanSearch) {
+                $matched = JobVacancies::active()->get()->first(function ($vacancy) use ($cleanSearch) {
                     $cleanDbTitle = strtolower((string) preg_replace('/[^a-zA-Z0-9]/', '', $vacancy->title));
 
                     return str_contains($cleanSearch, $cleanDbTitle) || str_contains($cleanDbTitle, $cleanSearch);

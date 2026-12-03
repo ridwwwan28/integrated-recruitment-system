@@ -59,7 +59,7 @@ class ReparseCvCommand extends Command
             }
 
             $parsedData = $parser->parseAllCandidateData($candidate, null, $forceHeuristic);
-            $parser->saveParsedDataToCandidate($candidate, $parsedData);
+            $candidate = $parser->saveParsedDataToCandidate($candidate, $parsedData);
 
             $candidate->refresh();
             $eduCount = $candidate->educations()->count();

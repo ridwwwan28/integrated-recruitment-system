@@ -100,6 +100,8 @@ class CvParserService
 
     /**
      * Menyimpan data hasil parsing CV ke kandidat dan tabel relasi terkait dalam transaksi database.
+     * Jika email hasil parsing sudah terdaftar pada kandidat lain, profil digabungkan otomatis (auto-merge)
+     * agar tidak terbentuk duplikasi kandidat.
      *
      * @param  array{
      *     personal_info?: array{name?: ?string, email?: ?string, phone?: ?string, age?: ?int, location?: ?string},
@@ -108,15 +110,32 @@ class CvParserService
      *     skills?: array<int, array{name: string, year_experience?: int}|string>
      * }  $parsedData
      */
-    public function saveParsedDataToCandidate(Candidates $candidate, array $parsedData): void
+    public function saveParsedDataToCandidate(Candidates $candidate, array $parsedData): Candidates
     {
-        DB::transaction(function () use ($candidate, $parsedData) {
-            // Perbarui informasi pribadi jika tersedia pada data hasil parsing
+        return DB::transaction(function () use ($candidate, $parsedData): Candidates {
             $personal = $parsedData['personal_info'] ?? [];
+
+            $cleanEmail = '';
+            if (! empty($personal['email'])) {
+                $cleanEmail = self::sanitizeCandidateEmail((string) $personal['email']);
+            }
+
+            // Gabungkan otomatis apabila email dari CV ternyata sudah dimiliki kandidat lain
+            if ($cleanEmail !== '' && $cleanEmail !== 'candidate@email.com') {
+                $existingOwner = Candidates::where('id', '!=', $candidate->id)
+                    ->whereRaw('LOWER(TRIM(email)) = ?', [$cleanEmail])
+                    ->first();
+
+                if ($existingOwner) {
+                    $candidate = app(CandidateResolutionService::class)->mergeInto($candidate, $existingOwner);
+                }
+            }
+
+            // Perbarui informasi pribadi jika tersedia pada data hasil parsing
             $candidateUpdates = [];
 
-            if (! empty($personal['email'])) {
-                $candidateUpdates['email'] = self::sanitizeUtf8($personal['email']);
+            if ($cleanEmail !== '' && $cleanEmail !== 'candidate@email.com') {
+                $candidateUpdates['email'] = $cleanEmail;
             }
             if (! empty($personal['phone'])) {
                 $candidateUpdates['phone'] = self::sanitizeUtf8($personal['phone']);
@@ -202,6 +221,8 @@ class CvParserService
                     );
                 }
             }
+
+            return $candidate->fresh();
         });
     }
 
@@ -313,7 +334,7 @@ class CvParserService
         // Ekstraksi alamat email
         $email = null;
         if (preg_match('/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/', $text, $matches)) {
-            $email = strtolower(trim($matches[0]));
+            $email = self::sanitizeCandidateEmail($matches[0]);
         }
 
         // Ekstraksi nomor telepon — mendukung format +62, 08xx, kode area dengan tanda kurung, dan berbagai pemisah
@@ -597,6 +618,24 @@ class CvParserService
         }
 
         return mb_convert_case(mb_strtolower($name, 'UTF-8'), MB_CASE_TITLE, 'UTF-8');
+    }
+
+    /**
+     * Membersihkan alamat email kandidat dan mengubah seluruh huruf menjadi huruf kecil (lowercase).
+     */
+    public static function sanitizeCandidateEmail(?string $email): string
+    {
+        if (empty($email)) {
+            return '';
+        }
+
+        $clean = trim(self::sanitizeUtf8($email));
+
+        if ($clean === '') {
+            return '';
+        }
+
+        return mb_strtolower($clean, 'UTF-8');
     }
 
     /**
@@ -1659,6 +1698,12 @@ PROMPT;
         $decoded['educations'] = is_array($decoded['educations'] ?? null) ? $decoded['educations'] : [];
         $decoded['experiences'] = is_array($decoded['experiences'] ?? null) ? $decoded['experiences'] : [];
         $decoded['skills'] = is_array($decoded['skills'] ?? null) ? $decoded['skills'] : [];
+
+        // Normalisasi format email menjadi huruf kecil semua
+        if (is_array($decoded['personal_info']) && ! empty($decoded['personal_info']['email'])) {
+            $cleanEmail = self::sanitizeCandidateEmail((string) $decoded['personal_info']['email']);
+            $decoded['personal_info']['email'] = $cleanEmail !== '' ? $cleanEmail : null;
+        }
 
         // Normalisasi jenjang pendidikan ke nilai standar Filament
         foreach ($decoded['educations'] as &$edu) {

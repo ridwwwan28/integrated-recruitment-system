@@ -103,20 +103,33 @@ class EditCandidates extends EditRecord
                     }
 
                     $candidate = $this->getRecord();
+                    $originalId = $candidate->id;
 
-                    $parser->saveParsedDataToCandidate($candidate, $this->pendingParsedData);
+                    $savedCandidate = $parser->saveParsedDataToCandidate($candidate, $this->pendingParsedData);
 
-                    foreach ($candidate->applications as $app) {
+                    foreach ($savedCandidate->applications as $app) {
                         $scoring->evaluateAndScore($app);
                     }
-
-                    $this->fillForm();
 
                     $expCount = count($this->pendingParsedData['experiences'] ?? []);
                     $eduCount = count($this->pendingParsedData['educations'] ?? []);
                     $skillCount = count($this->pendingParsedData['skills'] ?? []);
 
                     $this->pendingParsedData = null;
+
+                    if ($savedCandidate->id !== $originalId) {
+                        Notification::make()
+                            ->title('Kandidat Digabungkan & CV Disimpan')
+                            ->body("Email CV cocok dengan kandidat yang sudah ada ({$savedCandidate->name}). Lamaran digabungkan bersama {$eduCount} pendidikan, {$expCount} pengalaman, dan {$skillCount} keahlian.")
+                            ->success()
+                            ->send();
+
+                        $this->redirect(CandidatesResource::getUrl('edit', ['record' => $savedCandidate]));
+
+                        return;
+                    }
+
+                    $this->fillForm();
 
                     Notification::make()
                         ->title('Ekstraksi CV Berhasil')
@@ -147,7 +160,7 @@ class EditCandidates extends EditRecord
             $cvFilePath = is_array($data['cv_file']) ? array_values($data['cv_file'])[0] ?? null : $data['cv_file'];
 
             if ($cvFilePath && str_starts_with($cvFilePath, 'livewire-tmp/')) {
-                $newPath = 'cvs/' . basename($cvFilePath);
+                $newPath = 'cvs/'.basename($cvFilePath);
                 if (Storage::disk('local')->exists($cvFilePath)) {
                     Storage::disk('local')->move($cvFilePath, $newPath);
                 }

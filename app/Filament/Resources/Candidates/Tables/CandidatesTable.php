@@ -114,7 +114,7 @@ class CandidatesTable
                         );
 
                         $parsedData = $parser->parseAllCandidateData($record);
-                        $parser->saveParsedDataToCandidate($record, $parsedData);
+                        $record = $parser->saveParsedDataToCandidate($record, $parsedData);
 
                         foreach ($record->applications as $app) {
                             $scoring->evaluateAndScore($app);

@@ -15,6 +15,17 @@ class JobVacanciesFactory extends Factory
         return [
             'title' => $this->faker->jobTitle(),
             'department_id' => Departments::factory(),
+            'is_active' => true,
         ];
+    }
+
+    /**
+     * Menandai lowongan sebagai non-aktif.
+     */
+    public function inactive(): static
+    {
+        return $this->state(fn (array $attributes): array => [
+            'is_active' => false,
+        ]);
     }
 }

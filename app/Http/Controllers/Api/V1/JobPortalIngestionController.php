@@ -6,8 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Jobs\ParseAndScoreCvJob;
 use App\Models\Applications;
 use App\Models\CandidateDocuments;
-use App\Models\Candidates;
 use App\Models\JobVacancies;
+use App\Services\CandidateResolutionService;
+use App\Services\CvParserService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -52,18 +53,18 @@ class JobPortalIngestionController extends Controller
         // 4. Pencocokan lowongan: cari berdasarkan job_title atau validasi job_vacancy_id
         $resolvedVacancyId = 0;
 
-        // A. Jika ada job_title, cocokkan ke database job_vacancies
+        // A. Jika ada job_title, cocokkan ke database job_vacancies yang aktif
         if (! empty($input['job_title'])) {
             $rawTitle = trim((string) $input['job_title']);
 
             // 1. Pencarian langsung (substring / exact)
-            $matched = JobVacancies::where('title', 'like', '%'.$rawTitle.'%')->first();
+            $matched = JobVacancies::active()->where('title', 'like', '%'.$rawTitle.'%')->first();
 
             // 2. Pencarian fleksibel (mengabaikan spasi, tanda hubung, huruf besar/kecil)
             if (! $matched) {
                 $cleanSearch = strtolower((string) preg_replace('/[^a-zA-Z0-9]/', '', $rawTitle));
                 if (! empty($cleanSearch)) {
-                    $matched = JobVacancies::all()->first(function ($vacancy) use ($cleanSearch) {
+                    $matched = JobVacancies::active()->get()->first(function ($vacancy) use ($cleanSearch) {
                         $cleanDbTitle = strtolower((string) preg_replace('/[^a-zA-Z0-9]/', '', $vacancy->title));
 
                         return str_contains($cleanSearch, $cleanDbTitle) || str_contains($cleanDbTitle, $cleanSearch);
@@ -76,10 +77,10 @@ class JobPortalIngestionController extends Controller
             }
         }
 
-        // B. Jika job_title belum cocok, tetapi ada job_vacancy_id eksplisit yang valid di DB
+        // B. Jika job_title belum cocok, tetapi ada job_vacancy_id eksplisit yang aktif di DB
         if ($resolvedVacancyId === 0 && ! empty($input['job_vacancy_id']) && is_numeric($input['job_vacancy_id'])) {
             $candidateId = (int) $input['job_vacancy_id'];
-            if ($candidateId > 0 && JobVacancies::where('id', $candidateId)->exists()) {
+            if ($candidateId > 0 && JobVacancies::active()->where('id', $candidateId)->exists()) {
                 $resolvedVacancyId = $candidateId;
             }
         }
@@ -131,16 +132,15 @@ class JobPortalIngestionController extends Controller
         $validated = $validator->validated();
 
         $candidateName = trim((string) preg_replace('/\s+(melalui|via)\s+(SEEK|Jobstreet)/i', '', $validated['candidate_name']));
+        $normalizedEmail = CvParserService::sanitizeCandidateEmail($validated['candidate_email']);
 
-        $candidate = Candidates::firstOrCreate(
-            ['email' => $validated['candidate_email']],
-            [
-                'name' => $candidateName,
-                'phone' => $validated['candidate_phone'] ?? '-',
-                'age' => $validated['candidate_age'] ?? 0,
-                'location' => $validated['candidate_location'] ?? '-',
-            ]
-        );
+        $candidate = app(CandidateResolutionService::class)->findOrCreateCandidate([
+            'name' => $candidateName,
+            'email' => $normalizedEmail !== '' ? $normalizedEmail : $validated['candidate_email'],
+            'phone' => $validated['candidate_phone'] ?? '-',
+            'age' => $validated['candidate_age'] ?? 0,
+            'location' => $validated['candidate_location'] ?? '-',
+        ]);
 
         $application = Applications::create([
             'candidate_id' => $candidate->id,

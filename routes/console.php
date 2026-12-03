@@ -6,13 +6,13 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
 
 Schedule::command('app:fetch-imap-applications')
-    ->everyMinute()
-    ->withoutOverlapping()
+    ->everyTenMinutes()
+    ->withoutOverlapping(30)
     ->runInBackground();
 
 Schedule::command('app:fetch-user-talenta')
     ->everyThirtyMinutes()
-    ->withoutOverlapping();
+    ->withoutOverlapping(60);
 
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());

@@ -20,6 +20,14 @@ class CandidatesResource extends Resource
 
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedUser;
 
+    protected static ?string $recordTitleAttribute = 'name';
+
+    protected static ?string $navigationLabel = 'Kandidat';
+
+    protected static ?string $modelLabel = 'Kandidat';
+
+    protected static ?string $pluralModelLabel = 'Kandidat';
+
     public static function form(Schema $schema): Schema
     {
         return CandidatesForm::configure($schema);

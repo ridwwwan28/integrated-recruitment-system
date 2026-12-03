@@ -31,6 +31,7 @@ class ParseAndScoreCvJob implements ShouldQueue
             if ($application->candidate) {
                 $parsedData = $parser->parseAllCandidateData($application->candidate, $this->rawCvText);
                 $parser->saveParsedDataToCandidate($application->candidate, $parsedData);
+                $application->refresh();
             } else {
                 $parser->parseAndExtractSkills($application, $this->rawCvText);
             }
