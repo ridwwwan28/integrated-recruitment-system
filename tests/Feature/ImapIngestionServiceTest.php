@@ -210,7 +210,7 @@ test('processMessage ingests candidate, creates application and documents, and d
     expect(Applications::where('candidate_id', $candidate->id)->count())->toBe(1);
 });
 
-test('processMessage ingests Jobstreet applicant without CV attachment and does not generate profile document', function () {
+test('processMessage skips Jobstreet applicant without CV attachment', function () {
     Storage::fake('public');
     Storage::fake('local');
     Queue::fake();
@@ -248,32 +248,17 @@ test('processMessage ingests Jobstreet applicant without CV attachment and does 
 
     $service->processMessage($mockMessage, $stats, false);
 
-    expect($stats['created_count'])->toBe(1);
-    expect($stats['skipped_count'])->toBe(0);
+    expect($stats['created_count'])->toBe(0);
+    expect($stats['skipped_count'])->toBe(1);
 
-    // Candidate must be created
-    $candidate = Candidates::where('email', 'cindykardelia@gmail.com')->first();
-    expect($candidate)->not->toBeNull();
-    expect($candidate->name)->toBe('Cindyka Ardelia');
-    expect($candidate->phone)->toBe('+62 88291530706');
+    expect(Candidates::where('email', 'cindykardelia@gmail.com')->exists())->toBeFalse();
+    expect(Applications::count())->toBe(0);
+    Queue::assertNothingPushed();
 
-    // Application must be created
-    $application = Applications::where('candidate_id', $candidate->id)->first();
-    expect($application)->not->toBeNull();
-    expect($application->job_vacant_id)->toBe($vacancy->id);
-
-    // NO document generated as user requested
-    expect(CandidateDocuments::where('candidate_id', $candidate->id)->count())->toBe(0);
-
-    // Job dispatched with raw text
-    Queue::assertPushed(ParseAndScoreCvJob::class, function ($job) use ($application) {
-        return $job->applicationId === $application->id && ! empty($job->rawCvText);
-    });
-
-    // Log recorded as success
     $log = EmailIngestionLogs::where('message_id', 'seek-no-doc-111@seek.com')->first();
     expect($log)->not->toBeNull();
-    expect($log->status)->toBe('success');
+    expect($log->status)->toBe('skipped');
+    expect($log->reason)->toContain('no valid CV attachment');
 });
 
 test('processMessage skips non-recruitment emails like newsletters or internal notices', function () {
@@ -611,6 +596,10 @@ test('sanitizeCandidateName strips enclosing quotes but preserves internal apost
 });
 
 test('processMessage strips enclosing quotes from candidate name in header and assigns Email source', function () {
+    Queue::fake();
+    Storage::fake('local');
+    Storage::fake('public');
+
     $service = new ImapIngestionService;
 
     $mockMessage = Mockery::mock(Message::class);
@@ -624,7 +613,12 @@ test('processMessage strips enclosing quotes from candidate name in header and a
     $mockMessage->shouldReceive('getFrom')->andReturn([$fromAddress]);
     $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
     $mockMessage->shouldReceive('getTextBody')->andReturn('Halo HRD, terlampir CV saya.');
-    $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([]));
+
+    $mockAttachment = Mockery::mock(Attachment::class);
+    $mockAttachment->shouldReceive('getName')->andReturn('CV_Yustina.pdf');
+    $mockAttachment->shouldReceive('getExtension')->andReturn('pdf');
+    $mockAttachment->shouldReceive('getContent')->andReturn('%PDF-1.4 mock pdf content');
+    $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([$mockAttachment]));
     $mockMessage->shouldNotReceive('setFlag');
 
     $stats = [
@@ -691,6 +685,9 @@ test('processMessage ingests email with CV attachment and arbitrary subject as E
 });
 
 test('processMessage does not mark email as Seen when mark_as_seen config is false', function () {
+    Queue::fake();
+    Storage::fake('local');
+    Storage::fake('public');
     config(['imap.options.mark_as_seen' => false]);
     $service = new ImapIngestionService;
 
@@ -705,7 +702,12 @@ test('processMessage does not mark email as Seen when mark_as_seen config is fal
     $mockMessage->shouldReceive('getFrom')->andReturn([$fromAddress]);
     $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
     $mockMessage->shouldReceive('getTextBody')->andReturn('Halo HRD, terlampir lamaran saya.');
-    $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([]));
+
+    $mockAttachment = Mockery::mock(Attachment::class);
+    $mockAttachment->shouldReceive('getName')->andReturn('CV_Budi_Unseen.pdf');
+    $mockAttachment->shouldReceive('getExtension')->andReturn('pdf');
+    $mockAttachment->shouldReceive('getContent')->andReturn('%PDF-1.4 mock pdf content');
+    $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([$mockAttachment]));
     $mockMessage->shouldNotReceive('setFlag');
 
     $stats = [
@@ -725,6 +727,9 @@ test('processMessage does not mark email as Seen when mark_as_seen config is fal
 });
 
 test('processMessage marks email as Seen when mark_as_seen config is true', function () {
+    Queue::fake();
+    Storage::fake('local');
+    Storage::fake('public');
     config(['imap.options.mark_as_seen' => true]);
     $service = new ImapIngestionService;
 
@@ -739,7 +744,12 @@ test('processMessage marks email as Seen when mark_as_seen config is true', func
     $mockMessage->shouldReceive('getFrom')->andReturn([$fromAddress]);
     $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
     $mockMessage->shouldReceive('getTextBody')->andReturn('Halo HRD, saya melamar staf gudang.');
-    $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([]));
+
+    $mockAttachment = Mockery::mock(Attachment::class);
+    $mockAttachment->shouldReceive('getName')->andReturn('CV_Andi_Seen.pdf');
+    $mockAttachment->shouldReceive('getExtension')->andReturn('pdf');
+    $mockAttachment->shouldReceive('getContent')->andReturn('%PDF-1.4 mock pdf content');
+    $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([$mockAttachment]));
     $mockMessage->shouldReceive('setFlag')->with(['Seen'])->once();
 
     $stats = [
@@ -784,4 +794,172 @@ test('fetchAndIngest filters out UIDs that already exist in email_ingestion_logs
 
     expect($stats['total_checked'])->toBe(0);
     expect($stats['created_count'])->toBe(0);
+});
+
+test('processMessage skips internal Danpac Pharma emails even when carrying PDF attachments', function () {
+    $service = new ImapIngestionService;
+
+    $internalEmails = [
+        ['id' => '<seragam@danpacpharma.com>', 'uid' => 8001, 'mail' => 'ratih@danpacpharma.com', 'subject' => 'RE: List Seragam (November 2026)'],
+        ['id' => '<absensi@danpacpharma.com>', 'uid' => 8002, 'mail' => 'hrd@danpacpharma.com', 'subject' => '[Allemployee] Reminder Absensi Kehadiran, Cuti, Lembur dalam HRIS Talenta'],
+        ['id' => '<status@danpacpharma.com>', 'uid' => 8003, 'mail' => 'deva@danpacpharma.com', 'subject' => 'PERUBAHAN STATUS KARYAWAN'],
+        ['id' => '<welcome@danpacpharma.com>', 'uid' => 8004, 'mail' => 'wahyu@danpacpharma.com', 'subject' => 'RE: Welcoming Letter'],
+    ];
+
+    $stats = ['total_checked' => 4, 'created_count' => 0, 'skipped_count' => 0, 'failed_count' => 0];
+
+    foreach ($internalEmails as $item) {
+        $mockMessage = Mockery::mock(Message::class);
+        $mockMessage->shouldReceive('getMessageId')->andReturn(new Attribute('message_id', $item['id']));
+        $mockMessage->shouldReceive('getUid')->andReturn($item['uid']);
+        $mockMessage->shouldReceive('getSubject')->andReturn($item['subject']);
+        $mockMessage->shouldReceive('getFrom')->andReturn([new Address((object) ['mail' => $item['mail'], 'personal' => 'Internal Danpac'])]);
+        $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
+        $mockMessage->shouldReceive('getTextBody')->andReturn('Terlampir dokumen internal.');
+
+        $att = Mockery::mock(Attachment::class);
+        $att->shouldReceive('getName')->andReturn('Dokumen.pdf');
+        $att->shouldReceive('getExtension')->andReturn('pdf');
+        $att->shouldReceive('getContent')->andReturn('%PDF-1.4 mock');
+        $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([$att]));
+
+        $service->processMessage($mockMessage, $stats, false);
+    }
+
+    expect($stats['skipped_count'])->toBe(4);
+    expect($stats['created_count'])->toBe(0);
+    expect(Candidates::count())->toBe(0);
+    expect(Applications::count())->toBe(0);
+    expect(EmailIngestionLogs::where('status', 'skipped')->count())->toBe(4);
+});
+
+test('processMessage skips reply threads, vendor invitations, and automated non-portal emails with attachments', function () {
+    $service = new ImapIngestionService;
+
+    $nonApplicants = [
+        ['id' => '<psikotest@gmail.com>', 'uid' => 8010, 'mail' => 'wardoyoashi3@gmail.com', 'subject' => 'Re: Psikotest & Kelengkapan Dokumen'],
+        ['id' => '<kerjasama@biznesia.com>', 'uid' => 8011, 'mail' => 'partnership@biznesia.com', 'subject' => 'Undangan Kerja Sama Penempatan Siswa Magang Talenesia'],
+        ['id' => '<meeting@elabram.com>', 'uid' => 8012, 'mail' => 'taufiiqul.hakim@elabram.com', 'subject' => '[Meeting Invitations] Elabram Systems HR Outsourcing & Headhunter Services'],
+        ['id' => '<noreply@vendor.com>', 'uid' => 8013, 'mail' => 'noreply@vendor.com', 'subject' => 'Monthly Billing Summary'],
+    ];
+
+    $stats = ['total_checked' => 4, 'created_count' => 0, 'skipped_count' => 0, 'failed_count' => 0];
+
+    foreach ($nonApplicants as $item) {
+        $mockMessage = Mockery::mock(Message::class);
+        $mockMessage->shouldReceive('getMessageId')->andReturn(new Attribute('message_id', $item['id']));
+        $mockMessage->shouldReceive('getUid')->andReturn($item['uid']);
+        $mockMessage->shouldReceive('getSubject')->andReturn($item['subject']);
+        $mockMessage->shouldReceive('getFrom')->andReturn([new Address((object) ['mail' => $item['mail'], 'personal' => 'External Sender'])]);
+        $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
+        $mockMessage->shouldReceive('getTextBody')->andReturn('Silakan periksa lampiran terlampir.');
+
+        $att = Mockery::mock(Attachment::class);
+        $att->shouldReceive('getName')->andReturn('Attachment.pdf');
+        $att->shouldReceive('getExtension')->andReturn('pdf');
+        $att->shouldReceive('getContent')->andReturn('%PDF-1.4 mock');
+        $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([$att]));
+
+        $service->processMessage($mockMessage, $stats, false);
+    }
+
+    expect($stats['skipped_count'])->toBe(4);
+    expect($stats['created_count'])->toBe(0);
+    expect(Candidates::count())->toBe(0);
+    expect(Applications::count())->toBe(0);
+});
+
+test('processMessage still ingests valid applicant emails with short location or position subjects when CV is attached', function () {
+    Queue::fake();
+    Storage::fake('local');
+    Storage::fake('public');
+
+    $service = new ImapIngestionService;
+
+    $mockMessage = Mockery::mock(Message::class);
+    $mockMessage->shouldReceive('getMessageId')->andReturn(new Attribute('message_id', '<valid-me-bandung@gmail.com>'));
+    $mockMessage->shouldReceive('getUid')->andReturn(8020);
+    $mockMessage->shouldReceive('getSubject')->andReturn('ME - Bandung');
+    $mockMessage->shouldReceive('getFrom')->andReturn([new Address((object) ['mail' => 'pelamar.asli@gmail.com', 'personal' => 'Endang Nugraha'])]);
+    $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
+    $mockMessage->shouldReceive('getTextBody')->andReturn('Dengan hormat, bersama ini saya melampirkan CV saya.');
+
+    $att = Mockery::mock(Attachment::class);
+    $att->shouldReceive('getName')->andReturn('CV_Endang_Nugraha.pdf');
+    $att->shouldReceive('getExtension')->andReturn('pdf');
+    $att->shouldReceive('getContent')->andReturn('%PDF-1.4 mock');
+    $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([$att]));
+
+    $stats = ['total_checked' => 1, 'created_count' => 0, 'skipped_count' => 0, 'failed_count' => 0];
+    $service->processMessage($mockMessage, $stats, false);
+
+    expect($stats['created_count'])->toBe(1);
+    expect($stats['skipped_count'])->toBe(0);
+    expect(Candidates::where('email', 'pelamar.asli@gmail.com')->exists())->toBeTrue();
+});
+
+test('processMessage skips direct Email and Website submissions without CV attachment', function () {
+    Queue::fake();
+    $service = new ImapIngestionService;
+
+    // 1. Direct Email application without attachment
+    $directMsg = Mockery::mock(Message::class);
+    $directMsg->shouldReceive('getMessageId')->andReturn(new Attribute('message_id', '<direct-no-cv@gmail.com>'));
+    $directMsg->shouldReceive('getUid')->andReturn(9001);
+    $directMsg->shouldReceive('getSubject')->andReturn('Lamaran Social Media Specialist');
+    $directMsg->shouldReceive('getFrom')->andReturn([new Address((object) ['mail' => 'fillagiani@gmail.com', 'personal' => 'Fila Giani'])]);
+    $directMsg->shouldReceive('hasTextBody')->andReturn(true);
+    $directMsg->shouldReceive('getTextBody')->andReturn('Halo HRD, saya ingin melamar posisi Social Media Specialist.');
+    $directMsg->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([]));
+
+    // 2. Website submission with valid position but without attachment
+    $webMsg = Mockery::mock(Message::class);
+    $webMsg->shouldReceive('getMessageId')->andReturn(new Attribute('message_id', '<website-no-cv@danpac.co.id>'));
+    $webMsg->shouldReceive('getUid')->andReturn(9002);
+    $webMsg->shouldReceive('getSubject')->andReturn('Career Submission');
+    $webMsg->shouldReceive('getFrom')->andReturn([new Address((object) ['mail' => 'no-reply@danpac.co.id', 'personal' => 'CMS DANPAC'])]);
+    $webMsg->shouldReceive('hasTextBody')->andReturn(true);
+    $webMsg->shouldReceive('getTextBody')->andReturn("Name : Budi Tanpa CV\nEmail : budi.tanpacv@gmail.com\nHandphone : 08123456789\nPosition : Product Executive");
+    $webMsg->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([]));
+
+    $stats = ['total_checked' => 2, 'created_count' => 0, 'skipped_count' => 0, 'failed_count' => 0];
+    $service->processMessage($directMsg, $stats, false);
+    $service->processMessage($webMsg, $stats, false);
+
+    expect($stats['skipped_count'])->toBe(2);
+    expect($stats['created_count'])->toBe(0);
+    expect(Candidates::count())->toBe(0);
+    expect(Applications::count())->toBe(0);
+    Queue::assertNothingPushed();
+
+    $directLog = EmailIngestionLogs::where('message_id', 'direct-no-cv@gmail.com')->first();
+    $webLog = EmailIngestionLogs::where('message_id', 'website-no-cv@danpac.co.id')->first();
+    expect($directLog?->status)->toBe('skipped');
+    expect($directLog?->reason)->toContain('no valid CV attachment');
+    expect($webLog?->status)->toBe('skipped');
+    expect($webLog?->reason)->toContain('no valid CV attachment');
+});
+
+test('processMessage skips email carrying only non-CV inline image attachment', function () {
+    $service = new ImapIngestionService;
+
+    $mockMessage = Mockery::mock(Message::class);
+    $mockMessage->shouldReceive('getMessageId')->andReturn(new Attribute('message_id', '<image-only@gmail.com>'));
+    $mockMessage->shouldReceive('getUid')->andReturn(9003);
+    $mockMessage->shouldReceive('getSubject')->andReturn('Lamaran Backend Developer');
+    $mockMessage->shouldReceive('getFrom')->andReturn([new Address((object) ['mail' => 'img.only@gmail.com', 'personal' => 'Pelamar Signature'])]);
+    $mockMessage->shouldReceive('hasTextBody')->andReturn(true);
+    $mockMessage->shouldReceive('getTextBody')->andReturn('Halo HRD, saya melamar posisi Backend Developer.');
+
+    $imgAtt = Mockery::mock(Attachment::class);
+    $imgAtt->shouldReceive('getName')->andReturn('signature.png');
+    $imgAtt->shouldReceive('getExtension')->andReturn('png');
+    $mockMessage->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([$imgAtt]));
+
+    $stats = ['total_checked' => 1, 'created_count' => 0, 'skipped_count' => 0, 'failed_count' => 0];
+    $service->processMessage($mockMessage, $stats, false);
+
+    expect($stats['skipped_count'])->toBe(1);
+    expect($stats['created_count'])->toBe(0);
+    expect(Candidates::where('email', 'img.only@gmail.com')->exists())->toBeFalse();
 });

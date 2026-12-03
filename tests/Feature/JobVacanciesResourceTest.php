@@ -5,7 +5,10 @@ use App\Filament\Resources\JobVacancies\Pages\EditJobVacancies;
 use App\Filament\Resources\JobVacancies\Pages\ListJobVacancies;
 use App\Filament\Resources\JobVacancies\RelationManagers\CriteriasRelationManager;
 use App\Filament\Widgets\DashboardStats;
+use App\Filament\Widgets\MyDashboard;
 use App\Models\Applications;
+use App\Models\ApplicationScores;
+use App\Models\Candidates;
 use App\Models\Departments;
 use App\Models\JobCriterias;
 use App\Models\JobVacancies;
@@ -166,4 +169,45 @@ test('api ingestion controller ignores inactive job vacancies', function () {
     $response->assertStatus(201);
     $applicationId = $response->json('application_id');
     expect(Applications::find($applicationId)?->job_vacant_id)->toBeNull();
+});
+
+test('my dashboard top 5 candidates widget only displays applicants from active job vacancies', function () {
+    $activeVacancy = JobVacancies::factory()->create(['title' => 'Active Backend Dev']);
+    $inactiveVacancy = JobVacancies::factory()->inactive()->create(['title' => 'Closed Marketing']);
+
+    $activeCandidate = Candidates::factory()->create(['name' => 'Kandidat Lowongan Aktif']);
+    $inactiveCandidate = Candidates::factory()->create(['name' => 'Kandidat Lowongan Ditutup']);
+    $noVacancyCandidate = Candidates::factory()->create(['name' => 'Kandidat Tanpa Lowongan']);
+
+    $activeApp = Applications::factory()->create([
+        'candidate_id' => $activeCandidate->id,
+        'job_vacant_id' => $activeVacancy->id,
+    ]);
+    ApplicationScores::updateOrCreate(
+        ['application_id' => $activeApp->id],
+        ['total_scores' => 80, 'max_scores' => 100, 'percentage' => 80]
+    );
+
+    $inactiveApp = Applications::factory()->create([
+        'candidate_id' => $inactiveCandidate->id,
+        'job_vacant_id' => $inactiveVacancy->id,
+    ]);
+    ApplicationScores::updateOrCreate(
+        ['application_id' => $inactiveApp->id],
+        ['total_scores' => 98, 'max_scores' => 100, 'percentage' => 98]
+    );
+
+    $noVacancyApp = Applications::factory()->create([
+        'candidate_id' => $noVacancyCandidate->id,
+        'job_vacant_id' => null,
+    ]);
+    ApplicationScores::updateOrCreate(
+        ['application_id' => $noVacancyApp->id],
+        ['total_scores' => 95, 'max_scores' => 100, 'percentage' => 95]
+    );
+
+    Livewire::test(MyDashboard::class)
+        ->assertSuccessful()
+        ->assertCanSeeTableRecords([$activeApp])
+        ->assertCanNotSeeTableRecords([$inactiveApp, $noVacancyApp]);
 });

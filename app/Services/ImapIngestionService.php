@@ -247,14 +247,18 @@ class ImapIngestionService
 
         // Ekstrak berkas lampiran CV (jika ada)
         $cvAttachment = $this->extractCvAttachment($message);
+        $cleanBodyText = $this->extractCleanText($message);
 
-        // Validasi apakah email ini merupakan lamaran rekrutmen yang sah
-        $isRecruitment = in_array($candidateData['source'], ['Jobstreet', 'Website', 'LinkedIn', 'Glints'], true)
-            || $cvAttachment !== null
-            || ! empty($candidateData['job_title'])
-            || preg_match('/(?:lamaran|lowongan|melamar|apply|recruitment|rekrutmen|cv|curriculum\s+vitae|resume|career\s+submission)\b/i', $subject);
+        // Tolak email internal Danpac, balasan thread HR, operasional karyawan, undangan/vendor, dan pengirim otomatis non-portal
+        $nonApplicantReason = $this->detectNonApplicantReason(
+            $sender,
+            $subject,
+            $cleanBodyText,
+            $candidateData['source'],
+            $cvAttachment
+        );
 
-        if (! $isRecruitment) {
+        if ($nonApplicantReason !== null) {
             if (! $dryRun) {
                 EmailIngestionLogs::updateOrCreate(
                     ['message_id' => $messageId],
@@ -264,8 +268,32 @@ class ImapIngestionService
                         'folder' => $folderName,
                         'sender' => $sender,
                         'subject' => $subject,
+                        'candidate_email' => $candidateData['candidate_email'],
                         'status' => 'skipped',
-                        'reason' => 'Not a recruitment application email.',
+                        'reason' => $nonApplicantReason,
+                    ]
+                );
+                $this->markAsSeenIfConfigured($message);
+            }
+            $stats['skipped_count']++;
+
+            return;
+        }
+
+        // Tolak seluruh email tanpa lampiran berkas CV yang valid (PDF, DOC, DOCX, atau ZIP berisi PDF/DOC/DOCX)
+        if ($cvAttachment === null) {
+            if (! $dryRun) {
+                EmailIngestionLogs::updateOrCreate(
+                    ['message_id' => $messageId],
+                    [
+                        'message_uid' => $message->getUid(),
+                        'account' => $account,
+                        'folder' => $folderName,
+                        'sender' => $sender,
+                        'subject' => $subject,
+                        'candidate_email' => $candidateData['candidate_email'],
+                        'status' => 'skipped',
+                        'reason' => 'Not a recruitment application email (no valid CV attachment).',
                     ]
                 );
                 $this->markAsSeenIfConfigured($message);
@@ -455,6 +483,63 @@ class ImapIngestionService
         $name = (string) preg_replace('/^[\s"\'“”‘’`]+|[\s"\'“”‘’`]+$/u', '', $name);
 
         return trim($name);
+    }
+
+    /**
+     * Mendeteksi alasan penolakan apabila email bukan merupakan lamaran kerja dari pelamar
+     * (misal: email internal perusahaan, balasan thread HR, administrasi karyawan, undangan/vendor, atau sistem otomatis).
+     *
+     * @param  array{content: string, extension: string, original_name: string}|null  $cvAttachment
+     */
+    public function detectNonApplicantReason(
+        string $fromEmail,
+        string $subject,
+        string $bodyText,
+        string $source,
+        ?array $cvAttachment = null
+    ): ?string {
+        $fromLower = strtolower(trim($fromEmail));
+
+        // 1. Tolak email internal karyawan Danpac Pharma maupun akun IMAP sistem sendiri
+        if ($fromLower !== '' && (str_contains($fromLower, '@danpacpharma.com') || str_contains($fromLower, '@danpac-pharma.com'))) {
+            return 'Not a recruitment application email (internal Danpac Pharma sender).';
+        }
+
+        $configuredImapUsernames = collect(config('imap.accounts', []))
+            ->pluck('username')
+            ->filter()
+            ->map(fn ($username) => strtolower(trim((string) $username)))
+            ->all();
+
+        if ($fromLower !== '' && in_array($fromLower, $configuredImapUsernames, true)) {
+            return 'Not a recruitment application email (own system IMAP sender).';
+        }
+
+        // 2. Untuk sumber Email langsung, terapkan penyaringan ketat terhadap email non-pelamar
+        if ($source === 'Email') {
+            if (preg_match('/^(?:noreply|no-reply|donotreply|do-not-reply|mailer-daemon|postmaster|notifications?|newsletter|billing|bounce)@/i', $fromLower)) {
+                return 'Not a recruitment application email (automated or system sender).';
+            }
+
+            if (preg_match('/^\s*(?:re|fw|fwd)\s*:/i', $subject)) {
+                return 'Not a recruitment application email (reply or forward thread).';
+            }
+
+            $nonApplicantSubjectPattern = '/\b(?:seragam|absensi|lembur|cuti|payroll|umut|hris|talenta|allemployee|perubahan\s+status(?:\s+karyawan)?|welcoming\s+letter|spkwt|pkwt|kontrak\s+kerja|psikotest|kelengkapan\s+dokumen|offering\s+letter|mutasi|resign|onboarding|mcu|medical\s+check\s*up|kerja\s*sama|kerjasama|partnership|penawaran|proposal|quotation|invoice|tagihan|faktur|meeting\s+invitations?|undangan|headhunter|outsourcing|newsletter|verifikasi|otp)\b/i';
+
+            if (preg_match($nonApplicantSubjectPattern, $subject)) {
+                return 'Not a recruitment application email (HR operational, follow-up, or vendor/invitation subject).';
+            }
+
+            if ($cvAttachment !== null && ! empty($cvAttachment['original_name'])) {
+                $nonCvAttachmentPattern = '/\b(?:seragam|absensi|payroll|spkwt|pkwt|kontrak|welcoming|offering|proposal|invoice|tagihan|faktur|quotation|undangan|psikotest)\b/i';
+                if (preg_match($nonCvAttachmentPattern, (string) $cvAttachment['original_name'])) {
+                    return 'Not a recruitment application email (non-CV attachment filename).';
+                }
+            }
+        }
+
+        return null;
     }
 
     /**
