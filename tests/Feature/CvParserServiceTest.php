@@ -1011,3 +1011,151 @@ TEXT;
 
     expect($personal['email'])->toBe('siti.rahma99@yahoo.co.id');
 });
+
+test('parsePersonalInfo extracts single-word Indonesian name and ignores university name below it', function () {
+    $candidate = Candidates::factory()->create([
+        'name' => 'New Candidate',
+        'email' => 'jjumiati078@gmail.com',
+    ]);
+
+    $cvText = <<<'TEXT'
+JUMIATI
+Human Resources
+085888436850 | jjumiati078@gmail.com |
+Cengkareng Jakarta Barat - DKI Jakarta, Indonesia.
+
+Profil
+Lulusan Diploma Tiga (D3) Komputerisasi Akuntansi dengan pengalaman lebih dari 5 tahun.
+
+Pendidikan
+Universitas Bina Sarana Informatika Jakarta
+2008 - 2011
+TEXT;
+
+    $parser = new CvParserService;
+    $personal = $parser->parsePersonalInfo($cvText, $candidate);
+
+    expect($personal['name'])->toBe('Jumiati');
+});
+
+test('parsePersonalInfo rejects sentence fragments with periods and preserves valid existing candidate name', function () {
+    $candidate = Candidates::factory()->create([
+        'name' => 'Silviana Rizqi',
+        'email' => 'silvianarizqi66@gmail.com',
+    ]);
+
+    $cvText = <<<'TEXT'
+Marketing & Purchasing Staff dengan pengalaman 3+ tahun di industri retail kecantikan. Berpengalaman
+dalam negosiasi supplier dan brand, pengelolaan inventory, serta perencanaan campaign marketplace.
+Menganalisis kompetitor dan menyesuaikan strategi harga, menggunakan ERP untuk memantau stok dan
+biaya pembelian.
+organizational efficiency.
+Tajur Halang Bogor. Jawa
+
+Keahlian
+Inventory & Stock Control | Microsoft Excel
+TEXT;
+
+    $parser = new CvParserService;
+    $personal = $parser->parsePersonalInfo($cvText, $candidate);
+
+    expect($personal['name'])->toBe('Silviana Rizqi');
+});
+
+test('extractNameFromCvFilename stops at Jobstreet job title suffix and deduplicates consecutive identical words', function () {
+    $parser = new CvParserService;
+
+    $irfan = Candidates::factory()->create();
+    $irfan->documents()->create([
+        'type' => 'cv',
+        'filename' => 'Muhamad Irfan Abdillah Compensation & Benefit Resume.pdf',
+        'file_path' => 'cv/irfan.pdf',
+    ]);
+    expect($parser->extractNameFromCvFilename($irfan))->toBe('Muhamad Irfan Abdillah');
+
+    $jumiati = Candidates::factory()->create();
+    $jumiati->documents()->create([
+        'type' => 'cv',
+        'filename' => 'jumiati jumiati Compensation & Benefit Resume.pdf',
+        'file_path' => 'cv/jumiati.pdf',
+    ]);
+    expect($parser->extractNameFromCvFilename($jumiati))->toBe('jumiati');
+});
+
+test('saveParsedDataToCandidate rejects institutions, sentence fragments, job titles, and low-confidence filename overwrites', function () {
+    $parser = new CvParserService;
+
+    $candidate = Candidates::factory()->create([
+        'name' => 'Muhamad Irfan Abdillah',
+        'email' => 'irfanabdillah22@gmail.com',
+    ]);
+
+    foreach ([
+        'Biaya Pembelian.',
+        'Organizational Efficiency.',
+        'Tajur Halang Bogor. Jawa',
+        'Universitas Bina Sarana Informatika Jakarta',
+        'Muhamad Irfan Abdillah Compensation Benefit',
+    ] as $invalidName) {
+        $parser->saveParsedDataToCandidate($candidate, [
+            'personal_info' => [
+                'name' => $invalidName,
+                'email' => 'irfanabdillah22@gmail.com',
+            ],
+        ]);
+        $candidate->refresh();
+        expect($candidate->name)->toBe('Muhamad Irfan Abdillah');
+    }
+
+    // Jika nama email sudah valid dan sumber heuristik berasal dari filename, jangan timpa nama email
+    $parser->saveParsedDataToCandidate($candidate, [
+        'personal_info' => [
+            'name' => 'Irfan Resume',
+            '_name_source' => 'filename',
+        ],
+    ]);
+    $candidate->refresh();
+    expect($candidate->name)->toBe('Muhamad Irfan Abdillah');
+});
+
+test('parseAllCandidateData keeps metadata clean when document text is empty and AI is disabled', function () {
+    config([
+        'services.gemini.api_key' => null,
+        'services.openai.api_key' => null,
+    ]);
+
+    $candidate = Candidates::factory()->create([
+        'name' => 'Muhamad Irfan Abdillah',
+        'email' => 'irfanabdillah22@gmail.com',
+        'location' => 'Jakarta',
+    ]);
+
+    $parser = new CvParserService;
+    $parsedData = $parser->parseAllCandidateData($candidate, '');
+
+    expect($parsedData['personal_info']['name'])->toBe('Muhamad Irfan Abdillah')
+        ->and($parsedData['educations'])->toBe([])
+        ->and($parsedData['experiences'])->toBe([])
+        ->and($parsedData['skills'])->toBe([]);
+});
+
+test('parseExperiences does not mistake section headers or pure job titles as company names', function () {
+    $cvText = <<<'TEXT'
+Pengalaman Kerja
+PT Maju Jaya Abadi
+HR Generalist
+Agustus 2025 - Sekarang
+
+Keahlian
+Februari 2022 - Februari 2023
+Personal Assistant
+TEXT;
+
+    $parser = new CvParserService;
+    $experiences = $parser->parseExperiences($cvText);
+
+    $companies = array_filter(array_column($experiences, 'company'));
+    expect($companies)->not->toContain('Keahlian')
+        ->and($companies)->not->toContain('Hr Generalist')
+        ->and($companies)->not->toContain('Personal Assistant');
+});

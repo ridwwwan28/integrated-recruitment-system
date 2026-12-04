@@ -87,12 +87,12 @@ Dokumen ini menjadi acuan utama mengenai susunan teknologi, versi dependensi ter
 ## 5. Arsitektur Layanan Inti & Integrasi
 
 ### A. Ekstraksi Dokumen CV & Multimodal AI (`CvParserService`)
-- **Google Gemini API**: Default model `gemini-3.1-flash-lite` (`config/services.php`), dengan fallback berurutan ke `gemini-3.7-flash` dan `gemini-3.6-flash` untuk parsing teks CV maupun multimodal vision (PDF pindaian, gambar PNG/JPG/WEBP, atau ekspor Canva dengan lapisan teks di bawah 50 karakter).
-- **OpenAI API**: Fallback model `gpt-4o-mini` apabila Gemini API gagal atau tidak tersedia.
-- **Heuristic Parsing**: Fallback lokal berbasis pola regex untuk mengekstrak info pribadi, pendidikan, pengalaman kerja, dan keahlian tanpa koneksi AI.
+- **Google Gemini API**: Default model `gemini-3.1-flash-lite` (`config/services.php`), dengan fallback berurutan ke `gemini-3.7-flash` dan `gemini-3.6-flash` untuk parsing teks CV (timeout 30 detik) maupun multimodal vision (PDF pindaian, gambar PNG/JPG/WEBP, atau ekspor Canva dengan lapisan teks di bawah 50 karakter).
+- **OpenAI API**: Fallback model `gpt-4o-mini` (timeout 30 detik) apabila Gemini API gagal atau tidak tersedia.
+- **Heuristic Parsing**: Fallback lokal berbasis pola regex untuk mengekstrak info pribadi, pendidikan, pengalaman kerja (menolak header bagian CV dan jabatan murni sebagai nama perusahaan), dan keahlian apabila seluruh panggilan AI gagal, tanpa mem-parsing ulang metadata kandidat bila teks PDF kosong.
 - **Sanitasi & Normalisasi**:
   - `sanitizeUtf8()`: Membersihkan *surrogate pair* UTF-16 dan byte UTF-8 tidak valid agar aman disimpan ke MySQL/SQLite.
-  - `sanitizeCandidateName()`: Memformat nama ke **Title Case** (setiap awal kata huruf kapital), memisahkan teks CamelCase (misalnya `SandhikaHamzah` menjadi `Sandhika Hamzah`), menolak judul profesi/jabatan serta placeholder generik, dengan fallback dari nama berkas dokumen (`extractNameFromCvFilename()`).
+  - `sanitizeCandidateName()` & `isValidHumanCandidateName()`: Memformat nama ke **Title Case** (setiap awal kata huruf kapital), memisahkan teks CamelCase (misalnya `SandhikaHamzah` menjadi `Sandhika Hamzah`), mendukung nama 1 kata Indonesia di baris atas CV, memotong akhiran judul posisi pada nama berkas Jobstreet/SEEK (`extractNameFromCvFilename()`), menolak institusi pendidikan, nama kota, potongan kalimat bertitik, dan judul posisi, serta mempertahankan nama valid hasil ekstraksi email (`ImapIngestionService`) agar tidak tertimpa fallback heuristik yang tidak meyakinkan.
   - `sanitizeCandidateEmail()`: Memangkas spasi dan mengubah seluruh huruf email menjadi huruf kecil (*lowercase*), baik pada hasil AI (`decodeAiJson()`), heuristik (`parsePersonalInfo()`), maupun penyimpanan (`saveParsedDataToCandidate()`).
 
 ### B. Resolusi & Deduplikasi Kandidat (`CandidateResolutionService`)

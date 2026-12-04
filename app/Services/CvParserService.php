@@ -86,16 +86,36 @@ class CvParserService
             }
         }
 
-        // Jika teks dokumen kosong, gunakan metadata kandidat sebagai fallback ekstraksi heuristik
-        $textToParse = ! empty(trim($docText)) ? $docText : implode(' ', array_filter([
-            $candidate->name,
-            $candidate->location,
-            $candidate->email,
-            $candidate->phone,
-        ]));
+        // Jika teks dokumen kosong (misal PDF gambar/Canva dan AI gagal sementara), jaga metadata valid tanpa mem-parsing ulang nama kandidat sebagai isi CV
+        if (trim($docText) === '') {
+            $cleanExistingName = self::sanitizeCandidateName($candidate->name);
+            $fallbackName = null;
+
+            if (self::isPlaceholderCandidateName($candidate->name, $candidate->email)) {
+                $fromFilename = $this->extractNameFromCvFilename($candidate);
+                if ($fromFilename !== null && self::isValidHumanCandidateName($fromFilename)) {
+                    $fallbackName = self::sanitizeCandidateName($fromFilename);
+                }
+            } elseif (self::isValidHumanCandidateName($cleanExistingName)) {
+                $fallbackName = $cleanExistingName;
+            }
+
+            return [
+                'personal_info' => [
+                    'name' => $fallbackName,
+                    'email' => $candidate->email ? self::sanitizeCandidateEmail($candidate->email) : null,
+                    'phone' => ($candidate->phone && $candidate->phone !== '-') ? self::sanitizeUtf8($candidate->phone) : null,
+                    'age' => $candidate->age ?: null,
+                    'location' => ($candidate->location && $candidate->location !== '-') ? self::sanitizeUtf8($candidate->location) : null,
+                ],
+                'educations' => [],
+                'experiences' => [],
+                'skills' => [],
+            ];
+        }
 
         // Fallback ke ekstraktor heuristik berbasis pola regex
-        return $this->extractHeuristically($textToParse, $candidate);
+        return $this->extractHeuristically($docText, $candidate);
     }
 
     /**
@@ -148,10 +168,14 @@ class CvParserService
             }
             if (! empty($personal['name'])) {
                 $cleanName = self::sanitizeCandidateName(self::sanitizeUtf8($personal['name']));
-                $genericPlaceholders = ['candidate full name', 'full name', 'name', 'nama', 'new candidate', 'candidate'];
-                $jobTitlePattern = '/\b(?:developer|engineer|programmer|coder|fullstack|frontend|backend|devops|designer|specialist|manager|lead|officer|staff|intern|analyst|administrator|executive|supervisor|assistant)\b/i';
-                if ($cleanName !== '' && ! in_array(strtolower($cleanName), $genericPlaceholders, true) && ! preg_match($jobTitlePattern, $cleanName)) {
-                    $candidateUpdates['name'] = $cleanName;
+                if (self::isValidHumanCandidateName($cleanName)) {
+                    $existingIsPlaceholder = self::isPlaceholderCandidateName($candidate->name, $candidate->email);
+                    $nameSource = $personal['_name_source'] ?? 'ai';
+
+                    // Jika nama kandidat dari email sudah valid dan parser hanya menebak dari nama file/fallback, pertahankan nama email
+                    if ($existingIsPlaceholder || $nameSource !== 'filename') {
+                        $candidateUpdates['name'] = $cleanName;
+                    }
                 }
             }
 
@@ -501,13 +525,27 @@ class CvParserService
             }
         }
 
-        // Ekstraksi nama — pindai 15 baris non-kosong pertama; dukung tanda hubung, petik tunggal, dan gelar (S.Kom, dr.)
+        // Ekstraksi nama — pindai baris atas CV sebelum bagian isi; dukung nama 1 kata Indonesia serta gelar (S.Kom, dr.)
         $extractedName = null;
-        $jobTitleBlacklist = '/\b(?:developer|engineer|programmer|coder|fullstack|frontend|backend|front-end|back-end|devops|designer|specialist|manager|lead|leader|officer|staff|intern|internship|analyst|administrator|admin|architect|consultant|executive|supervisor|assistant|representative|technician|operator|creator|writer|marketing|sales|finance|accounting|recruiter|hr|human\s+resources|freelance|freelancer)\b/i';
-        $headerBlacklist = '/\b(?:summary|ringkasan|tentang\s+saya|about\s+me|overview|objective|work\s+experience|riwayat|portofolio|portfolio|personal\s+info|data\s+pribadi|informasi\s+kontak)\b/i';
+        $nameSource = 'existing';
+        $sectionStopPattern = '/^(?:profil|profile|summary|ringkasan|tentang\s+saya|about\s+me|overview|objective|pengalaman(?:\s+(?:kerja|profesional))?|work\s+experiences?|riwayat(?:\s+pekerjaan)?|pendidikan|education|keahlian|skills?)\b/i';
+        $singleWordNonNames = '/^(?:curriculum|vitae|resume|biodata|profil|profile|summary|ringkasan|pengalaman|pendidikan|keahlian|skills?|jakarta|bandung|bogor|bekasi|tangerang|depok|surabaya|semarang|medan|makassar|indonesia|telepon|phone|whatsapp|email|linkedin|github|portofolio|portfolio|lampiran|terlampir|hormat|salam|gender|agama|status|menikah|single|pria|wanita|karyawan|pelamar|mahasiswa)$/i';
 
         $lines = array_values(array_filter(array_map('trim', explode("\n", $text))));
+        $nonEmptyIndex = 0;
+
         foreach (array_slice($lines, 0, 15) as $line) {
+            // Hentikan pemindaian nama begitu memasuki bagian isi CV (setelah melewati minimal 1 baris header)
+            if ($nonEmptyIndex > 0 && preg_match($sectionStopPattern, $line)) {
+                break;
+            }
+            $nonEmptyIndex++;
+
+            // Tolak potongan lanjutan kalimat yang diawali huruf kecil dan diakhiri tanda titik kalimat (misal "biaya pembelian.")
+            if (preg_match('/^[a-zà-ÿ]/u', $line) && str_ends_with($line, '.')) {
+                continue;
+            }
+
             // Pisahkan kata CamelCase yang tergabung tanpa spasi dari PDF (misal: "SandhikaHamzah" -> "Sandhika Hamzah")
             $normalizedLine = trim((string) preg_replace('/(?<=[a-z])(?=[A-Z])/', ' ', $line));
 
@@ -516,31 +554,48 @@ class CvParserService
                 preg_match("/^[a-zA-ZÀ-ÿ\s\.\,'\-]{3,60}$/u", $normalizedLine)
                 && ! preg_match('/(?:curriculum|vitae|resume|biodata|profil|profile|pengalaman|pendidikan|contact|kontak|email|phone|telepon|linkedin|github|website|address|alamat|skill|keahlian)/i', $normalizedLine)
                 && ! preg_match('/\b(?:halo|hello|dear|yth|kepada|selamat|terlampir|lampiran|berikut|hormat|lamaran|application|rekrutmen|recruitment|mohon|terima\s*kasih|regards|salam|subject|subjek)\b/i', $normalizedLine)
-                && ! preg_match($jobTitleBlacklist, $normalizedLine)
-                && ! preg_match($headerBlacklist, $normalizedLine)
                 && ! preg_match('/^\s*[@\d]/', $normalizedLine)
+                && self::isValidHumanCandidateName($normalizedLine)
             ) {
-                $words = preg_split('/\s+/', trim($normalizedLine));
-                if (count($words) >= 2 && count($words) <= 6) {
+                $words = preg_split('/\s+/', trim($normalizedLine)) ?: [];
+                $wordCount = count($words);
+
+                if ($wordCount >= 2 && $wordCount <= 6) {
                     $extractedName = $normalizedLine;
+                    $nameSource = 'cv_text';
+                    break;
+                }
+
+                // Dukung nama 1 kata khas Indonesia (misal "JUMIATI") pada 5 baris awal selama huruf kapital / Kapital Awal
+                if (
+                    $wordCount === 1
+                    && $nonEmptyIndex <= 5
+                    && preg_match("/^[\p{Lu}][\p{L}\']{2,29}$/u", $words[0])
+                    && ! preg_match($singleWordNonNames, $words[0])
+                ) {
+                    $extractedName = $normalizedLine;
+                    $nameSource = 'cv_text';
                     break;
                 }
             }
         }
 
-        // Jika belum ditemukan dari teks baris, coba ekstraksi dari nama berkas CV
-        if (empty($extractedName) && $candidate) {
-            $extractedName = $this->extractNameFromCvFilename($candidate);
+        $existingIsPlaceholder = $candidate ? self::isPlaceholderCandidateName($candidate->name, $candidate->email) : true;
+
+        // Jika belum ditemukan dari teks baris dan nama awal masih placeholder/tidak valid, coba ekstraksi dari nama berkas CV
+        if (empty($extractedName) && $candidate && $existingIsPlaceholder) {
+            $fromFilename = $this->extractNameFromCvFilename($candidate);
+            if ($fromFilename !== null) {
+                $extractedName = $fromFilename;
+                $nameSource = 'filename';
+            }
         }
 
-        $name = ! empty($extractedName) ? $extractedName : $candidate->name;
-
-        // Pastikan nama kandidat fallback juga tidak berupa judul posisi
-        if ($name && preg_match($jobTitleBlacklist, $name) && $candidate) {
-            $nameFromDoc = $this->extractNameFromCvFilename($candidate);
-            if ($nameFromDoc) {
-                $name = $nameFromDoc;
-            }
+        if (! empty($extractedName)) {
+            $name = $extractedName;
+        } else {
+            $name = ($candidate && self::isValidHumanCandidateName($candidate->name)) ? $candidate->name : '';
+            $nameSource = 'existing';
         }
 
         return [
@@ -549,12 +604,13 @@ class CvParserService
             'phone' => $phone,
             'age' => $age,
             'location' => $location,
+            '_name_source' => $nameSource,
         ];
     }
 
     /**
      * Mengekstrak perkiraan nama kandidat dari nama berkas CV jika nama belum ditemukan dari teks dokumen.
-     * Contoh: "4ia18-sandhika-hamzah-1794824271.pdf" -> "Sandhika Hamzah", "CV_Budi_Santoso.pdf" -> "Budi Santoso".
+     * Contoh: "4ia18-sandhika-hamzah-1794824271.pdf" -> "Sandhika Hamzah", "Muhamad Irfan Abdillah Compensation & Benefit Resume.pdf" -> "Muhamad Irfan Abdillah".
      */
     public function extractNameFromCvFilename(?Candidates $candidate): ?string
     {
@@ -568,35 +624,114 @@ class CvParserService
         }
 
         $filename = pathinfo($cvDoc->filename, PATHINFO_FILENAME);
-        // Pecah berdasarkan pemisah umum (- _ . spasi)
-        $rawTokens = preg_split('/[_\-\.\s]+/u', $filename, -1, PREG_SPLIT_NO_EMPTY);
+        // Pecah berdasarkan pemisah umum (- _ . & spasi)
+        $rawTokens = preg_split('/[_\-\.\s&]+/u', $filename, -1, PREG_SPLIT_NO_EMPTY);
         if (! is_array($rawTokens)) {
             return null;
         }
 
+        // Kata posisi/dokumen yang menandakan awal judul lowongan pada nama file Jobstreet/SEEK (misal "... Compensation & Benefit Resume.pdf")
+        $stopOnJobOrDocToken = '/^(?:compensation|benefit|marketing|sales|finance|accounting|tax|purchasing|procurement|specialist|manager|supervisor|executive|officer|staff|intern|internship|admin|administrator|developer|engineer|programmer|designer|analyst|coordinator|representative|lead|leader|generalist|resume|cv|curriculum|vitae|lamaran|application)$/i';
+
         $nameWords = [];
         foreach ($rawTokens as $token) {
             $token = trim($token);
+
+            // Berhenti begitu menjumpai judul lowongan atau kata penanda dokumen setelah nama terkumpul
+            if (! empty($nameWords) && preg_match($stopOnJobOrDocToken, $token)) {
+                break;
+            }
+
             // Abaikan token yang mengandung angka atau karakter non-alfabet (misal: 4ia18, 2024, v2)
             if (preg_match('/\d/', $token) || ! preg_match('/^\p{L}+$/u', $token)) {
                 continue;
             }
 
-            // Abaikan kata generik dokumen (cv, resume, document, berkas, draft, file)
-            if (preg_match('/^(?:cv|resume|doc|docx|pdf|draft|file|berkas|biodata|surat|lamaran)$/i', $token)) {
+            // Abaikan kata generik dokumen di awal nama berkas (cv, resume, document, berkas, draft, file)
+            if (preg_match('/^(?:cv|resume|doc|docx|pdf|draft|file|berkas|biodata|surat|lamaran|update|new|terbaru|revisi|final)$/i', $token)) {
                 continue;
             }
 
             if (mb_strlen($token) >= 2) {
-                $nameWords[] = $token;
+                // Hindari duplikasi kata identik berurutan (misal "jumiati jumiati" dari nama akun Jobstreet)
+                $lastWord = end($nameWords);
+                if ($lastWord === false || mb_strtolower($lastWord, 'UTF-8') !== mb_strtolower($token, 'UTF-8')) {
+                    $nameWords[] = $token;
+                }
             }
         }
 
-        if (count($nameWords) >= 2 && count($nameWords) <= 5) {
-            return implode(' ', $nameWords);
+        if (count($nameWords) >= 1 && count($nameWords) <= 5) {
+            $candidateName = implode(' ', $nameWords);
+
+            if (self::isValidHumanCandidateName($candidateName)) {
+                return $candidateName;
+            }
         }
 
         return null;
+    }
+
+    /**
+     * Memvalidasi apakah string layak dianggap sebagai nama manusia (bukan kalimat, institusi, kota, atau judul posisi).
+     */
+    public static function isValidHumanCandidateName(?string $name): bool
+    {
+        $clean = trim(self::sanitizeUtf8((string) $name));
+        if ($clean === '' || mb_strlen($clean) < 2 || mb_strlen($clean) > 65) {
+            return false;
+        }
+
+        if (preg_match('/\d|[!?;:@\/\\\\()\[\]{}]/', $clean)) {
+            return false;
+        }
+
+        // Tolak kata >= 3 huruf berakhiran titik kalimat (misal "Biaya Pembelian.", "Bogor. Jawa") sambil mengizinkan gelar umum
+        if (preg_match('/\b(?!(?:dr|ir|hj|prof|sh|se|skm|kom|psi|sos|farm|hum|ked|eng|agr|pd|md)\b)[a-zA-ZÀ-ÿ]{3,}\.(?:\s|$)/i', $clean)) {
+            return false;
+        }
+
+        $lower = mb_strtolower($clean, 'UTF-8');
+        $placeholders = [
+            'candidate full name', 'full name', 'name', 'nama',
+            'new candidate', 'candidate', 'applicant', 'pelamar', 'unknown',
+        ];
+        if (in_array($lower, $placeholders, true)) {
+            return false;
+        }
+
+        $invalidPattern = '/\b(?:'
+            .'universitas|institut|politeknik|sekolah|akademi|stie|stmik|stia|stkip|madrasah|university|college|academy|sman|smkn|sma|smk'
+            .'|pt|cv|tbk|ltd|inc|corp|yayasan|koperasi|himpunan|bem'
+            .'|developer|engineer|programmer|coder|fullstack|frontend|backend|devops|designer|specialist|manager|lead|leader|officer|staff|intern|internship|analyst|administrator|admin|architect|consultant|executive|supervisor|assistant|representative|technician|operator|creator|writer|recruiter|generalist|freelance|freelancer'
+            .'|compensation|benefit|purchasing|procurement|marketing|sales|finance|accounting|tax|payroll|hr|hrd|human\s+resources'
+            .'|biaya|pembelian|operasional|operational|efficiency|organizational|manajemen|management|pengalaman|pendidikan|keahlian|curriculum|vitae|resume|biodata|ringkasan|profil|summary|profile|objective|overview|portfolio|portofolio'
+            .'|jakarta|bandung|bogor|bekasi|tangerang|depok|surabaya|semarang|medan|makassar|yogyakarta|jawa|indonesia'
+            .')\b/iu';
+
+        return ! preg_match($invalidPattern, $clean);
+    }
+
+    /**
+     * Memeriksa apakah nama kandidat masih berupa placeholder sementara atau potongan prefix email.
+     */
+    public static function isPlaceholderCandidateName(?string $name, ?string $email = null): bool
+    {
+        $clean = trim(self::sanitizeUtf8((string) $name));
+        if (! self::isValidHumanCandidateName($clean)) {
+            return true;
+        }
+
+        if ($email !== null && trim($email) !== '' && str_contains($email, '@')) {
+            $localPart = mb_strtolower(explode('@', trim($email))[0], 'UTF-8');
+            $nameLower = mb_strtolower($clean, 'UTF-8');
+
+            if ($nameLower === $localPart) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1031,6 +1166,10 @@ class CvParserService
             'Claim Analyst',
             'Sales Administration',
             'Commercial Support',
+            'HR Generalist',
+            'Purchasing Staff',
+            'Personal Assistant',
+            'Compensation & Benefit',
             'Developer',
             'Engineer',
             'Programmer',
@@ -1159,7 +1298,7 @@ class CvParserService
                         if (empty($prevLine) || preg_match('/^[•\-\*]/', $prevLine)) {
                             continue;
                         }
-                        if (preg_match('/^(?:experience|pengalaman|riwayat|work|employment)/i', $prevLine)) {
+                        if (preg_match('/^(?:experience|pengalaman|riwayat|work|employment|keahlian|skills?|pendidikan|education|profil|profile|summary|ringkasan|tentang\s+saya|about\s+me|kontak|contact|sertifikasi|certifications?|hobi|hobbies|referensi|references)\b/i', $prevLine)) {
                             continue;
                         }
                         if (str_contains($prevLine, ')') && ! str_contains($prevLine, '(') && $prev > 0) {
@@ -1206,8 +1345,12 @@ class CvParserService
                     }
                 }
 
-                // Validasi pengaman: abaikan jika perusahaan atau posisi terdeteksi sebagai institusi pendidikan atau organisasi mahasiswa
-                if ($company && preg_match('/\b(Universitas|Institut|Politeknik|Sekolah\s+Tinggi|SMA|SMK|Mahasiswa|Himpunan|BEM|DPM|Osis|Ikatan\s+Mahasiswa)\b/i', $company)) {
+                // Validasi pengaman: abaikan jika perusahaan adalah institusi pendidikan, organisasi mahasiswa, header bagian CV, atau murni nama jabatan
+                if ($company && (
+                    preg_match('/\b(Universitas|Institut|Politeknik|Sekolah\s+Tinggi|SMA|SMK|Mahasiswa|Himpunan|BEM|DPM|Osis|Ikatan\s+Mahasiswa)\b/i', $company)
+                    || preg_match('/^(?:Keahlian|Skills?|Pendidikan|Education|Profil|Profile|Summary|Ringkasan|Tentang\s+Saya|About\s+Me|Data\s+Pribadi|Kontak|Contact|Sertifikasi|Certifications?|Hobi|Hobbies|Referensi|References)$/i', $company)
+                    || preg_match('/^(?:HR\s+Generalist|Human\s+Resources|Purchasing\s+Staff|Personal\s+Assistant|Marketing\s+Staff|Sales\s+Staff|Accounting\s+Staff|Finance\s+Staff|Admin\s+Staff|Operations?\s+Staff|General\s+Affairs|Customer\s+Service|Social\s+Media\s+Specialist|Content\s+Creator|Digital\s+Marketing)$/i', $company)
+                )) {
                     $company = null;
                 }
                 if ($position && preg_match('/\b(Universitas|Institut|Politeknik|Sekolah\s+Tinggi|SMA|SMK|Mahasiswa)\b/i', $position)) {
@@ -1588,7 +1731,7 @@ PROMPT;
 
                     while ($attempt < $maxAttempts) {
                         $attempt++;
-                        $response = Http::timeout(15)
+                        $response = Http::timeout(30)
                             ->post("https://generativelanguage.googleapis.com/v1beta/models/{$geminiModel}:generateContent?key={$geminiKey}", [
                                 'contents' => [
                                     ['parts' => [['text' => $prompt]]],
@@ -1634,7 +1777,7 @@ PROMPT;
             // Coba API OpenAI sebagai alternatif
             $openaiKey = config('services.openai.api_key');
             if (! empty($openaiKey)) {
-                $response = Http::timeout(15)
+                $response = Http::timeout(30)
                     ->withToken($openaiKey)
                     ->post('https://api.openai.com/v1/chat/completions', [
                         'model' => 'gpt-4o-mini',

@@ -718,6 +718,11 @@ class ImapIngestionService
 
         $candidateName = $this->sanitizeCandidateName((string) preg_replace('/\s+(melalui|via)\s+(SEEK|Jobstreet|LinkedIn|Glints)/i', '', $candidateName));
 
+        // Pastikan nama awal dari header/isi email bukan jabatan, institusi, atau potongan frasa tidak valid
+        if ($candidateName !== '' && ! CvParserService::isValidHumanCandidateName($candidateName)) {
+            $candidateName = 'New Candidate';
+        }
+
         if ($jobTitle !== null) {
             $jobTitle = trim(preg_replace('/\s+(?:di\s+PT|at\s+|di\s+).*$/i', '', $jobTitle));
             $jobTitle = trim($jobTitle, " \t\n\r\0\x0B.,:;!?-[]");
