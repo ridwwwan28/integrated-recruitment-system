@@ -195,3 +195,39 @@ test('ingest application API rejects bot email noreply@employer.seek.com with cl
     $response->assertStatus(422);
     $response->assertJsonValidationErrors(['candidate_email']);
 });
+
+test('ingest application API selects CV file from multi-file ZIP payload instead of cover letter', function () {
+    Storage::fake('public');
+    Storage::fake('local');
+
+    $zipPath = tempnam(sys_get_temp_dir(), 'api_multi_zip_');
+    $zip = new ZipArchive;
+    $zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+    $zip->addFromString('01_Cover_Letter.pdf', '%PDF-1.4 cover letter');
+    $zip->addFromString('02_CV_Sari_Wulandari.pdf', '%PDF-1.4 sari cv');
+    $zip->close();
+    $zipBytes = (string) file_get_contents($zipPath);
+    @unlink($zipPath);
+
+    Http::fake([
+        'https://example.com/bundle.zip' => Http::response($zipBytes, 200),
+    ]);
+
+    $user = User::factory()->create();
+    $vacancy = JobVacancies::factory()->create();
+
+    $response = $this->actingAs($user, 'sanctum')
+        ->postJson('/api/v1/applications/ingest', [
+            'job_vacancy_id' => $vacancy->id,
+            'candidate_name' => 'Sari Wulandari',
+            'candidate_email' => 'sari.wulandari@example.com',
+            'cv_url' => 'https://example.com/bundle.zip',
+            'source' => 'Jobstreet',
+        ]);
+
+    $response->assertStatus(201);
+    $candidate = Candidates::where('email', 'sari.wulandari@example.com')->first();
+    expect($candidate)->not->toBeNull();
+    $doc = CandidateDocuments::where('candidate_id', $candidate->id)->first();
+    expect($doc?->filename)->toBe('02_CV_Sari_Wulandari.pdf');
+});

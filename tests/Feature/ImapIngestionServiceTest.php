@@ -10,6 +10,8 @@ use App\Services\ImapIngestionService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use PhpOffice\PhpWord\IOFactory;
+use PhpOffice\PhpWord\PhpWord;
 use Webklex\IMAP\Facades\Client;
 use Webklex\PHPIMAP\Address;
 use Webklex\PHPIMAP\Attachment;
@@ -962,4 +964,159 @@ test('processMessage skips email carrying only non-CV inline image attachment', 
     expect($stats['skipped_count'])->toBe(1);
     expect($stats['created_count'])->toBe(0);
     expect(Candidates::where('email', 'img.only@gmail.com')->exists())->toBeFalse();
+});
+
+test('extractCvAttachment selects CV PDF over preceding cover letter PDF and stores only the CV', function () {
+    Storage::fake('public');
+    Storage::fake('local');
+    Queue::fake();
+
+    JobVacancies::factory()->create(['title' => 'Accounting Staff', 'is_active' => true]);
+    $service = new ImapIngestionService;
+
+    $coverLetterAtt = Mockery::mock(Attachment::class);
+    $coverLetterAtt->shouldReceive('getName')->andReturn('Surat Lamaran Kerja.pdf');
+    $coverLetterAtt->shouldReceive('getExtension')->andReturn('pdf');
+    $coverLetterAtt->shouldReceive('getContent')->andReturn('%PDF-1.4 cover letter');
+
+    $cvAtt = Mockery::mock(Attachment::class);
+    $cvAtt->shouldReceive('getName')->andReturn('CV_Budi_Santoso.pdf');
+    $cvAtt->shouldReceive('getExtension')->andReturn('pdf');
+    $cvAtt->shouldReceive('getContent')->andReturn('%PDF-1.4 actual cv');
+
+    $message = Mockery::mock(Message::class);
+    $message->shouldReceive('getMessageId')->andReturn(new Attribute('message_id', '<multi-att-1@gmail.com>'));
+    $message->shouldReceive('getUid')->andReturn(9101);
+    $message->shouldReceive('getSubject')->andReturn('Lamaran Accounting Staff');
+    $message->shouldReceive('getFrom')->andReturn([new Address((object) ['mail' => 'budi.santoso@gmail.com', 'personal' => 'Budi Santoso'])]);
+    $message->shouldReceive('hasTextBody')->andReturn(true);
+    $message->shouldReceive('getTextBody')->andReturn('Halo HRD, terlampir surat lamaran dan CV saya.');
+    $message->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([$coverLetterAtt, $cvAtt]));
+
+    $stats = ['total_checked' => 1, 'created_count' => 0, 'skipped_count' => 0, 'failed_count' => 0];
+    $service->processMessage($message, $stats, false);
+
+    expect($stats['created_count'])->toBe(1);
+    $candidate = Candidates::where('email', 'budi.santoso@gmail.com')->first();
+    expect($candidate)->not->toBeNull();
+    expect(CandidateDocuments::where('candidate_id', $candidate->id)->count())->toBe(1);
+    expect(CandidateDocuments::where('candidate_id', $candidate->id)->first()?->filename)->toBe('CV_Budi_Santoso.pdf');
+});
+
+test('extractCvAttachment selects CV DOCX over preceding cover letter PDF across formats', function () {
+    $service = new ImapIngestionService;
+
+    $coverLetterAtt = Mockery::mock(Attachment::class);
+    $coverLetterAtt->shouldReceive('getName')->andReturn('Surat Lamaran Kerja.pdf');
+    $coverLetterAtt->shouldReceive('getExtension')->andReturn('pdf');
+    $coverLetterAtt->shouldReceive('getContent')->andReturn('%PDF-1.4 cover letter');
+
+    $cvAtt = Mockery::mock(Attachment::class);
+    $cvAtt->shouldReceive('getName')->andReturn('CV_Siti_Rahma.docx');
+    $cvAtt->shouldReceive('getExtension')->andReturn('docx');
+    $cvAtt->shouldReceive('getContent')->andReturn('dummy docx content');
+
+    $message = Mockery::mock(Message::class);
+    $message->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([$coverLetterAtt, $cvAtt]));
+
+    $chosen = $service->extractCvAttachment($message);
+
+    expect($chosen)->not->toBeNull()
+        ->and($chosen['original_name'])->toBe('CV_Siti_Rahma.docx')
+        ->and($chosen['extension'])->toBe('docx');
+});
+
+test('extractCvAttachment inspects document text when filenames are generic to choose CV over cover letter', function () {
+    $buildDocxBytes = static function (string $text): string {
+        $word = new PhpWord;
+        $section = $word->addSection();
+        foreach (explode("\n", $text) as $line) {
+            $section->addText(trim($line));
+        }
+        $temp = sys_get_temp_dir().DIRECTORY_SEPARATOR.'test_docx_'.uniqid('', true).'.docx';
+        IOFactory::createWriter($word, 'Word2007')->save($temp);
+        $bytes = (string) file_get_contents($temp);
+        @unlink($temp);
+
+        return $bytes;
+    };
+
+    $coverBytes = $buildDocxBytes(
+        "Kepada Yth. HRD PT Danpac Pharma\nDengan hormat,\nSaya yang bertanda tangan di bawah ini bermaksud untuk melamar posisi Sales Executive.\nBesar harapan saya dapat bergabung. Atas perhatian Bapak/Ibu saya ucapkan terima kasih. Hormat saya, Andi."
+    );
+    $cvBytes = $buildDocxBytes(
+        "Curriculum Vitae\nAndi Wijaya\nandi.wijaya@gmail.com | 081234567890\nPengalaman Kerja\nPT Sukses Makmur (2021 - Sekarang)\nPendidikan\nS1 Manajemen Universitas Indonesia\nKeahlian\nMicrosoft Excel, Negosiasi, CRM"
+    );
+
+    $att1 = Mockery::mock(Attachment::class);
+    $att1->shouldReceive('getName')->andReturn('Dokumen_1.docx');
+    $att1->shouldReceive('getExtension')->andReturn('docx');
+    $att1->shouldReceive('getContent')->andReturn($coverBytes);
+
+    $att2 = Mockery::mock(Attachment::class);
+    $att2->shouldReceive('getName')->andReturn('Dokumen_2.docx');
+    $att2->shouldReceive('getExtension')->andReturn('docx');
+    $att2->shouldReceive('getContent')->andReturn($cvBytes);
+
+    $message = Mockery::mock(Message::class);
+    $message->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([$att1, $att2]));
+
+    $chosen = (new ImapIngestionService)->extractCvAttachment($message);
+
+    expect($chosen)->not->toBeNull()
+        ->and($chosen['original_name'])->toBe('Dokumen_2.docx');
+});
+
+test('extractCvAttachment prefers image-based Canva CV PDF over text cover letter attachment and falls back cleanly for single attachment', function () {
+    $word = new PhpWord;
+    $section = $word->addSection();
+    $section->addText('Kepada Yth. HRD PT Danpac Pharma. Dengan hormat, saya yang bertanda tangan di bawah ini bermaksud untuk melamar pekerjaan. Hormat saya.');
+    $temp = sys_get_temp_dir().DIRECTORY_SEPARATOR.'test_cover_'.uniqid('', true).'.docx';
+    IOFactory::createWriter($word, 'Word2007')->save($temp);
+    $coverBytes = (string) file_get_contents($temp);
+    @unlink($temp);
+
+    $attCover = Mockery::mock(Attachment::class);
+    $attCover->shouldReceive('getName')->andReturn('Dokumen_A.docx');
+    $attCover->shouldReceive('getExtension')->andReturn('docx');
+    $attCover->shouldReceive('getContent')->andReturn($coverBytes);
+
+    $attImageCv = Mockery::mock(Attachment::class);
+    $attImageCv->shouldReceive('getName')->andReturn('CV_Desain_Canva.pdf');
+    $attImageCv->shouldReceive('getExtension')->andReturn('pdf');
+    $attImageCv->shouldReceive('getContent')->andReturn('%PDF-1.4 image only');
+
+    $multiMsg = Mockery::mock(Message::class);
+    $multiMsg->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([$attCover, $attImageCv]));
+
+    $service = new ImapIngestionService;
+    $chosenMulti = $service->extractCvAttachment($multiMsg);
+    expect($chosenMulti['original_name'])->toBe('CV_Desain_Canva.pdf');
+
+    // Fallback tunggal tetap memilih lampiran yang ada agar pelamar tidak tertolak
+    $singleMsg = Mockery::mock(Message::class);
+    $singleMsg->shouldReceive('getAttachments')->andReturn(new AttachmentCollection([$attCover]));
+    $chosenSingle = $service->extractCvAttachment($singleMsg);
+    expect($chosenSingle['original_name'])->toBe('Dokumen_A.docx');
+});
+
+test('resolveZipAttachment picks CV PDF inside multi-file ZIP instead of preceding cover letter or certificate', function () {
+    $service = new ImapIngestionService;
+
+    $zipPath = tempnam(sys_get_temp_dir(), 'multi_zip_');
+    $zip = new ZipArchive;
+    $zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+    $zip->addFromString('01_Surat_Lamaran_Kerja.pdf', '%PDF-1.4 cover letter');
+    $zip->addFromString('02_Ijazah_S1.pdf', '%PDF-1.4 ijazah');
+    $zip->addFromString('03_CV_Andi_Pratama.pdf', '%PDF-1.4 real cv');
+    $zip->close();
+
+    $zipContent = file_get_contents($zipPath);
+    @unlink($zipPath);
+
+    $result = $service->resolveZipAttachment($zipContent);
+
+    expect($result)->not->toBeNull()
+        ->and($result['original_name'])->toBe('03_CV_Andi_Pratama.pdf')
+        ->and($result['content'])->toBe('%PDF-1.4 real cv');
 });

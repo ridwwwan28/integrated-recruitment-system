@@ -8,6 +8,7 @@ use App\Models\Applications;
 use App\Models\CandidateDocuments;
 use App\Models\JobVacancies;
 use App\Services\CandidateResolutionService;
+use App\Services\CvAttachmentSelectionService;
 use App\Services\CvParserService;
 use App\Services\JobVacancyResolutionService;
 use Illuminate\Http\Request;
@@ -230,65 +231,18 @@ class JobPortalIngestionController extends Controller
             ];
         }
 
-        $tempZipPath = tempnam(sys_get_temp_dir(), 'zapier_zip_');
-        file_put_contents($tempZipPath, $rawContent);
+        $selector = app(CvAttachmentSelectionService::class);
+        $chosen = $selector->selectBestCvAttachment($selector->extractDocumentsFromZip($rawContent));
 
-        $zip = new \ZipArchive;
-        if ($zip->open($tempZipPath) === true) {
-            $pdfIndex = -1;
-            $docIndex = -1;
-            $bestName = null;
+        if ($chosen !== null) {
+            Log::info('JobPortalIngestionController: Extracted document from ZIP archive', [
+                'filename' => $chosen['original_name'],
+                'extension' => $chosen['extension'],
+                'size' => strlen($chosen['content']),
+            ]);
 
-            for ($i = 0; $i < $zip->numFiles; $i++) {
-                $stat = $zip->statIndex($i);
-                $name = $stat['name'] ?? '';
-
-                // Abaikan folder atau file sistem (__MACOSX, .DS_Store)
-                if (str_ends_with($name, '/') || str_contains($name, '__MACOSX') || str_starts_with(basename($name), '.')) {
-                    continue;
-                }
-
-                $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
-
-                if ($ext === 'pdf') {
-                    $pdfIndex = $i;
-                    $bestName = basename($name);
-                    break;
-                }
-
-                if (in_array($ext, ['docx', 'doc']) && $docIndex === -1) {
-                    $docIndex = $i;
-                    $bestName = basename($name);
-                }
-            }
-
-            $chosenIndex = $pdfIndex !== -1 ? $pdfIndex : $docIndex;
-
-            if ($chosenIndex !== -1) {
-                $extractedContent = $zip->getFromIndex($chosenIndex);
-                $chosenExt = strtolower(pathinfo($bestName, PATHINFO_EXTENSION));
-                $zip->close();
-                @unlink($tempZipPath);
-
-                if ($extractedContent !== false && ! empty($extractedContent)) {
-                    Log::info('JobPortalIngestionController: Extracted document from ZIP archive', [
-                        'filename' => $bestName,
-                        'extension' => $chosenExt,
-                        'size' => strlen($extractedContent),
-                    ]);
-
-                    return [
-                        'content' => $extractedContent,
-                        'extension' => $chosenExt,
-                        'original_name' => $bestName,
-                    ];
-                }
-            } else {
-                $zip->close();
-            }
+            return $chosen;
         }
-
-        @unlink($tempZipPath);
 
         return [
             'content' => $rawContent,

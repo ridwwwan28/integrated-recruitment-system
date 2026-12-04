@@ -12,7 +12,6 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Webklex\IMAP\Facades\Client;
 use Webklex\PHPIMAP\Message;
-use ZipArchive;
 
 class ImapIngestionService
 {
@@ -966,8 +965,8 @@ class ImapIngestionService
     }
 
     /**
-     * Mengekstrak berkas CV utama dari lampiran email.
-     * Memprioritaskan PDF, lalu DOCX/DOC, dan secara otomatis membongkar arsip ZIP.
+     * Mengekstrak berkas CV utama dari seluruh lampiran email (PDF, DOCX/DOC, maupun isi arsip ZIP).
+     * Mengevaluasi seluruh lampiran agar surat lamaran kerja atau dokumen pendukung tidak mengalahkan CV.
      *
      * @return array{content: string, extension: string, original_name: string}|null
      */
@@ -983,115 +982,38 @@ class ImapIngestionService
             return null;
         }
 
-        $pdfCandidate = null;
-        $docCandidate = null;
-        $zipCandidate = null;
+        $selector = app(CvAttachmentSelectionService::class);
+        $candidates = [];
 
         foreach ($attachments as $att) {
             $name = $att->getName() ?: 'document';
             $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION) ?: ($att->getExtension() ?? ''));
 
-            if ($ext === 'pdf') {
-                $pdfCandidate = [
-                    'content' => $att->getContent(),
-                    'extension' => 'pdf',
-                    'original_name' => $name,
-                ];
-                break; // Prioritas utama (PDF)
-            }
-
-            if (in_array($ext, ['docx', 'doc']) && ! $docCandidate) {
-                $docCandidate = [
+            if (in_array($ext, ['pdf', 'docx', 'doc'], true)) {
+                $candidates[] = [
                     'content' => $att->getContent(),
                     'extension' => $ext,
                     'original_name' => $name,
                 ];
-            }
-
-            if ($ext === 'zip' && ! $zipCandidate) {
-                $zipCandidate = [
-                    'content' => $att->getContent(),
-                    'extension' => 'zip',
-                    'original_name' => $name,
-                ];
+            } elseif ($ext === 'zip') {
+                foreach ($selector->extractDocumentsFromZip($att->getContent()) as $zipDoc) {
+                    $candidates[] = $zipDoc;
+                }
             }
         }
 
-        if ($pdfCandidate) {
-            return $pdfCandidate;
-        }
-
-        if ($docCandidate) {
-            return $docCandidate;
-        }
-
-        if ($zipCandidate && class_exists(ZipArchive::class)) {
-            return $this->resolveZipAttachment($zipCandidate['content']);
-        }
-
-        return null;
+        return $selector->selectBestCvAttachment($candidates);
     }
 
     /**
-     * Mengekstrak arsip ZIP untuk menemukan dan mengambil berkas PDF atau DOCX di dalamnya.
+     * Mengekstrak arsip ZIP untuk menemukan dan memilih berkas CV terbaik (PDF, DOCX, atau DOC) di dalamnya.
      *
      * @return array{content: string, extension: string, original_name: string}|null
      */
     public function resolveZipAttachment(string $rawContent): ?array
     {
-        $tempZipPath = tempnam(sys_get_temp_dir(), 'imap_zip_');
-        file_put_contents($tempZipPath, $rawContent);
+        $selector = app(CvAttachmentSelectionService::class);
 
-        $zip = new ZipArchive;
-        if ($zip->open($tempZipPath) === true) {
-            $pdfIndex = -1;
-            $docIndex = -1;
-            $bestName = null;
-
-            for ($i = 0; $i < $zip->numFiles; $i++) {
-                $stat = $zip->statIndex($i);
-                $name = $stat['name'] ?? '';
-
-                if (str_ends_with($name, '/') || str_contains($name, '__MACOSX') || str_starts_with(basename($name), '.')) {
-                    continue;
-                }
-
-                $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
-
-                if ($ext === 'pdf') {
-                    $pdfIndex = $i;
-                    $bestName = basename($name);
-                    break;
-                }
-
-                if (in_array($ext, ['docx', 'doc']) && $docIndex === -1) {
-                    $docIndex = $i;
-                    $bestName = basename($name);
-                }
-            }
-
-            $chosenIndex = $pdfIndex !== -1 ? $pdfIndex : $docIndex;
-
-            if ($chosenIndex !== -1) {
-                $extractedContent = $zip->getFromIndex($chosenIndex);
-                $chosenExt = strtolower(pathinfo($bestName, PATHINFO_EXTENSION));
-                $zip->close();
-                @unlink($tempZipPath);
-
-                if ($extractedContent !== false && ! empty($extractedContent)) {
-                    return [
-                        'content' => $extractedContent,
-                        'extension' => $chosenExt,
-                        'original_name' => $bestName,
-                    ];
-                }
-            } else {
-                $zip->close();
-            }
-        }
-
-        @unlink($tempZipPath);
-
-        return null;
+        return $selector->selectBestCvAttachment($selector->extractDocumentsFromZip($rawContent));
     }
 }
