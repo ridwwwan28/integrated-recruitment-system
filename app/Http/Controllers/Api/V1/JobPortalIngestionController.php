@@ -9,6 +9,7 @@ use App\Models\CandidateDocuments;
 use App\Models\JobVacancies;
 use App\Services\CandidateResolutionService;
 use App\Services\CvParserService;
+use App\Services\JobVacancyResolutionService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -53,27 +54,12 @@ class JobPortalIngestionController extends Controller
         // 4. Pencocokan lowongan: cari berdasarkan job_title atau validasi job_vacancy_id
         $resolvedVacancyId = 0;
 
-        // A. Jika ada job_title, cocokkan ke database job_vacancies yang aktif
+        // A. Jika ada job_title, cocokkan ke database job_vacancies yang aktif secara cerdas
         if (! empty($input['job_title'])) {
-            $rawTitle = trim((string) $input['job_title']);
+            $matchedVacancyId = app(JobVacancyResolutionService::class)->resolve((string) $input['job_title']);
 
-            // 1. Pencarian langsung (substring / exact)
-            $matched = JobVacancies::active()->where('title', 'like', '%'.$rawTitle.'%')->first();
-
-            // 2. Pencarian fleksibel (mengabaikan spasi, tanda hubung, huruf besar/kecil)
-            if (! $matched) {
-                $cleanSearch = strtolower((string) preg_replace('/[^a-zA-Z0-9]/', '', $rawTitle));
-                if (! empty($cleanSearch)) {
-                    $matched = JobVacancies::active()->get()->first(function ($vacancy) use ($cleanSearch) {
-                        $cleanDbTitle = strtolower((string) preg_replace('/[^a-zA-Z0-9]/', '', $vacancy->title));
-
-                        return str_contains($cleanSearch, $cleanDbTitle) || str_contains($cleanDbTitle, $cleanSearch);
-                    });
-                }
-            }
-
-            if ($matched) {
-                $resolvedVacancyId = $matched->id;
+            if ($matchedVacancyId > 0) {
+                $resolvedVacancyId = $matchedVacancyId;
             }
         }
 

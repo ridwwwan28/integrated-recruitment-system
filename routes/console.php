@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
 
 Schedule::command('app:fetch-imap-applications')
-    ->everyTenMinutes()
+    ->everyMinute()
     ->withoutOverlapping(30)
     ->runInBackground();
 

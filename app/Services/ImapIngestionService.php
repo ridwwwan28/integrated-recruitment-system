@@ -6,7 +6,6 @@ use App\Jobs\ParseAndScoreCvJob;
 use App\Models\Applications;
 use App\Models\CandidateDocuments;
 use App\Models\EmailIngestionLogs;
-use App\Models\JobVacancies;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -178,7 +177,7 @@ class ImapIngestionService
     public function processMessage(Message $message, array &$stats, bool $dryRun = false, ?string $account = null, ?string $folderName = null): void
     {
         $messageId = $this->resolveMessageId($message);
-        $subject = (string) $message->getSubject();
+        $subject = $this->decodeMimeSubject((string) $message->getSubject());
         $senderList = $message->getFrom();
         $sender = ! empty($senderList) ? ($senderList[0]->mail ?? '') : '';
 
@@ -588,7 +587,7 @@ class ImapIngestionService
     public function parseEmailMessage(Message $message): array
     {
         $text = $this->extractCleanText($message);
-        $subject = (string) $message->getSubject();
+        $subject = $this->decodeMimeSubject((string) $message->getSubject());
 
         $senderList = $message->getFrom();
         $fromObj = ! empty($senderList) ? $senderList[0] : null;
@@ -658,8 +657,9 @@ class ImapIngestionService
 
             if (preg_match('/(?:melamar\s+untuk\s+posisi|untuk\s+posisi|posisi\s+lowongan|posisi)[:\s]+([^\n\(\<]+)/i', $text, $posMatch)) {
                 $jobTitle = trim($posMatch[1]);
-            } elseif (preg_match('/(?:posisi|untuk|lamaran|apply for)\s+([^-\(\n]+)/i', $subject, $subjMatch)) {
-                $jobTitle = trim($subjMatch[1]);
+            } elseif (preg_match('/(?:posisi|untuk|lamaran|apply for)\s+([^\n\<]+)/i', $subject, $subjMatch)) {
+                $extracted = $this->extractJobTitleAndCandidateNameFromSubject($subject);
+                $jobTitle = $extracted['job_title'] ?? trim($subjMatch[1]);
             }
         } elseif ($source === 'LinkedIn' || $source === 'Glints') {
             if (preg_match('/(?:Nama(?:\s*Lengkap)?|Full\s*Name|Name)[:\s\n]+([^\n\(\<]+)/i', $text, $nameMatch)) {
@@ -684,8 +684,9 @@ class ImapIngestionService
 
             if (preg_match('/(?:melamar\s+untuk\s+posisi|untuk\s+posisi|posisi\s+lowongan|posisi)[:\s]+([^\n\(\<]+)/i', $text, $posMatch)) {
                 $jobTitle = trim($posMatch[1]);
-            } elseif (preg_match('/(?:posisi|untuk|lamaran|apply for)\s+([^-\(\n]+)/i', $subject, $subjMatch)) {
-                $jobTitle = trim($subjMatch[1]);
+            } elseif (preg_match('/(?:posisi|untuk|lamaran|apply for)\s+([^\n\<]+)/i', $subject, $subjMatch)) {
+                $extracted = $this->extractJobTitleAndCandidateNameFromSubject($subject);
+                $jobTitle = $extracted['job_title'] ?? trim($subjMatch[1]);
             }
         } else {
             $candidateName = ! empty($fromName) ? $this->sanitizeCandidateName($fromName) : (! empty($fromEmail) ? explode('@', $fromEmail)[0] : 'New Candidate');
@@ -742,7 +743,8 @@ class ImapIngestionService
      */
     public function extractJobTitleAndCandidateNameFromSubject(string $subject): array
     {
-        $cleanSubj = trim((string) preg_replace('/^(?:re|fwd|fw)\s*:\s*/i', '', trim($subject)));
+        $decodedSubj = $this->decodeMimeSubject($subject);
+        $cleanSubj = trim((string) preg_replace('/^(?:re|fwd|fw)\s*:\s*/i', '', trim($decodedSubj)));
 
         if ($cleanSubj === '') {
             return ['job_title' => null, 'candidate_name' => null];
@@ -750,19 +752,59 @@ class ImapIngestionService
 
         $jobTitle = null;
         $candidateName = null;
+        $resolver = app(JobVacancyResolutionService::class);
 
         // Normalisasi awalan jika berupa kurung pembungkus seperti [Lamaran ...] atau [Lowongan ...]
-        $normalizedSubj = (string) preg_replace('/^\[\s*(?:lamaran|lowongan)(?:\s+(?:pekerjaan|kerja))?\s*\]\s*[:-]?\s*/i', 'Lamaran: ', $cleanSubj);
+        $normalizedSubj = (string) preg_replace('/^\[\s*(?:lamaran|lowongan)(?:\s+(?:pekerjaan|kerja))?\s*\]\s*[:\-_]?\s*/i', 'Lamaran: ', $cleanSubj);
 
         // Pola dengan kata kunci: lamaran [posisi], lowongan [posisi], apply for [posisi], posisi [posisi]
-        $keywordPattern = '/(?:lamaran(?:\s+(?:pekerjaan|kerja))?|lowongan(?:\s+(?:pekerjaan|kerja))?|apply\s+for|posisi)[:\s\-]+(?:\[([^\]]+)\]|([^-\(\[\n]+))/i';
+        $keywordPattern = '/(?:lamaran(?:\s+(?:pekerjaan|kerja))?|lowongan(?:\s+(?:pekerjaan|kerja))?|apply\s+for|posisi)[:\s\-_]+(?:\[([^\]]+)\]|([^\n]+))/i';
 
         if (preg_match($keywordPattern, $normalizedSubj, $subjMatch)) {
-            $jobTitle = ! empty($subjMatch[1]) ? trim($subjMatch[1]) : trim($subjMatch[2]);
+            if (! empty($subjMatch[1])) {
+                $jobTitle = trim($subjMatch[1]);
 
-            // Ekstrak nama kandidat jika tertera setelah tanda strip di subjek
-            if (preg_match('/[-–—]\s*([^-\(\[\]\n]+)$/u', $cleanSubj, $nameMatch)) {
-                $candidateName = trim($nameMatch[1]);
+                // Ekstrak nama kandidat jika tertera setelah tanda strip atau garis bawah di subjek
+                if (preg_match('/[-–—_]\s*([^-\[\]\n_]+)$/u', $cleanSubj, $nameMatch)) {
+                    $trailing = trim($nameMatch[1]);
+                    if (! empty($resolver->extractCities($trailing))) {
+                        $jobTitle .= ' - '.$trailing;
+                    } else {
+                        $candidateName = $trailing;
+                    }
+                }
+            } else {
+                $rest = trim($subjMatch[2]);
+                if (preg_match('/[-–—_]/u', $rest)) {
+                    $parts = preg_split('/\s*(?:[-–—]+|_)\s*/u', $rest, -1, PREG_SPLIT_NO_EMPTY);
+                    if (is_array($parts) && count($parts) === 2) {
+                        $part0 = trim($parts[0]);
+                        $part1 = trim($parts[1]);
+
+                        // Pertahankan bagian kedua jika merupakan nama kota/area penempatan (misal "ME - Bandung" atau "Marketing Executive _Jakarta")
+                        if (! empty($resolver->extractCities($part1))) {
+                            $jobTitle = $rest;
+                        } elseif ($resolver->resolve($part1) > 0 && $resolver->resolve($part0) === 0) {
+                            $jobTitle = $part1;
+                            $candidateName = $part0;
+                        } else {
+                            $jobTitle = $part0;
+                            $candidateName = $part1;
+                        }
+                    } elseif (is_array($parts) && count($parts) > 2) {
+                        $lastPart = trim((string) end($parts));
+                        if (! empty($resolver->extractCities($lastPart))) {
+                            $jobTitle = $rest;
+                        } else {
+                            $candidateName = $lastPart;
+                            $jobTitle = trim(implode(' - ', array_slice($parts, 0, -1)));
+                        }
+                    } else {
+                        $jobTitle = $rest;
+                    }
+                } else {
+                    $jobTitle = $rest;
+                }
             }
         } elseif (preg_match('/^\[([^\]]+)\](?:\s*[-–—]\s*([^-\(\[\]\n]+))?/u', $cleanSubj, $bracketMatch)) {
             // Pola kurung siku di awal: [Posisi] atau [Posisi] - Nama Kandidat
@@ -783,19 +825,34 @@ class ImapIngestionService
                 $candidateName = $potentialName;
                 $jobTitle = $potentialTitle;
             }
-        } elseif (str_contains($cleanSubj, '-') || str_contains($cleanSubj, '–') || str_contains($cleanSubj, '—')) {
-            // Pola dua bagian dengan pemisah strip: "Posisi - Nama" atau "Nama - Posisi"
-            $parts = preg_split('/\s*[-–—]\s*/u', $cleanSubj);
-            if (count($parts) === 2) {
+        } elseif (str_contains($cleanSubj, '-') || str_contains($cleanSubj, '–') || str_contains($cleanSubj, '—') || str_contains($cleanSubj, '_')) {
+            // Pola dengan pemisah strip/garis bawah: "Posisi - Nama", "Nama - Posisi", atau "Posisi_Kota"
+            $parts = preg_split('/\s*(?:[-–—]+|_)\s*/u', $cleanSubj, -1, PREG_SPLIT_NO_EMPTY);
+            if (is_array($parts) && count($parts) === 2) {
                 $part0 = trim($parts[0]);
                 $part1 = trim($parts[1]);
 
-                if ($this->resolveJobVacancy($part0) > 0) {
+                if (! empty($resolver->extractCities($part1))) {
+                    $jobTitle = $cleanSubj;
+                } elseif ($this->resolveJobVacancy($part0) > 0) {
                     $jobTitle = $part0;
                     $candidateName = $part1;
                 } elseif ($this->resolveJobVacancy($part1) > 0) {
                     $jobTitle = $part1;
                     $candidateName = $part0;
+                }
+            } elseif (is_array($parts) && count($parts) > 2) {
+                $tail = trim(implode(' - ', array_slice($parts, 1)));
+                $head = trim(implode(' - ', array_slice($parts, 0, -1)));
+
+                if ($this->resolveJobVacancy($tail) > 0) {
+                    $jobTitle = $tail;
+                    $candidateName = trim($parts[0]);
+                } elseif ($this->resolveJobVacancy($head) > 0) {
+                    $jobTitle = $head;
+                    $candidateName = trim((string) end($parts));
+                } elseif (preg_match('/[-–—]\s*([^-\(\n]+)$/u', $cleanSubj, $subjEndMatch)) {
+                    $jobTitle = trim($subjEndMatch[1]);
                 }
             } else {
                 if (preg_match('/[-–—]\s*([^-\(\n]+)$/u', $cleanSubj, $subjEndMatch)) {
@@ -874,28 +931,33 @@ class ImapIngestionService
      */
     public function resolveJobVacancy(?string $rawTitle): int
     {
-        if (empty($rawTitle)) {
-            return 0;
+        return app(JobVacancyResolutionService::class)->resolve($rawTitle);
+    }
+
+    /**
+     * Mendekode header subjek email berformat MIME encoded-word (misal =?UTF-8?Q?...?=).
+     */
+    public function decodeMimeSubject(string $subject): string
+    {
+        if ($subject === '' || ! str_contains($subject, '=?')) {
+            return $subject;
         }
 
-        $cleanTitle = trim($rawTitle);
-
-        // Pencarian langsung (substring / eksak) hanya pada lowongan aktif
-        $matched = JobVacancies::active()->where('title', 'like', '%'.$cleanTitle.'%')->first();
-
-        // Pencarian fleksibel (hanya alfanumerik, perbandingan huruf kecil) hanya pada lowongan aktif
-        if (! $matched) {
-            $cleanSearch = strtolower((string) preg_replace('/[^a-zA-Z0-9]/', '', $cleanTitle));
-            if (! empty($cleanSearch)) {
-                $matched = JobVacancies::active()->get()->first(function ($vacancy) use ($cleanSearch) {
-                    $cleanDbTitle = strtolower((string) preg_replace('/[^a-zA-Z0-9]/', '', $vacancy->title));
-
-                    return str_contains($cleanSearch, $cleanDbTitle) || str_contains($cleanDbTitle, $cleanSearch);
-                });
+        if (function_exists('iconv_mime_decode')) {
+            $decoded = @iconv_mime_decode($subject, ICONV_MIME_DECODE_CONTINUE_ON_ERROR, 'UTF-8');
+            if (is_string($decoded) && $decoded !== '') {
+                return trim($decoded);
             }
         }
 
-        return $matched ? $matched->id : 0;
+        if (function_exists('mb_decode_mimeheader')) {
+            $decoded = mb_decode_mimeheader($subject);
+            if (is_string($decoded) && $decoded !== '') {
+                return trim($decoded);
+            }
+        }
+
+        return $subject;
     }
 
     /**
